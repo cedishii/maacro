@@ -8,10 +8,13 @@ runs the window stays on that game.
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QAction, QIcon
 from PySide6.QtWidgets import (
-    QApplication, QButtonGroup, QHBoxLayout, QLabel, QMainWindow, QPushButton, QStackedWidget,
-    QVBoxLayout, QWidget,
+    QApplication, QButtonGroup, QHBoxLayout, QLabel, QMainWindow, QMenu, QPushButton, QStackedWidget,
+    QSystemTrayIcon, QVBoxLayout, QWidget,
 )
 
 from games.registry import BY_KEY, GAMES, Game, last_game, save_game
@@ -20,6 +23,7 @@ from .. import __version__
 from .wheel_guard import WheelGuard
 
 BUILD_OTHERS_AFTER_MS = 1500
+ICON = Path(__file__).resolve().parents[1] / "assets" / "maacro.ico"
 
 
 def lower_priority() -> None:
@@ -84,6 +88,52 @@ class MainWindow(QMainWindow):
         self._show(self.game)
         QTimer.singleShot(BUILD_OTHERS_AFTER_MS, self._build_others)
         QTimer.singleShot(5000, lower_priority)
+        self.tray = self._make_tray()
+
+    # --- tray icon (by the clock, while MAACRO is open) -------------------------------
+    def _make_tray(self):
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return None
+        tray = QSystemTrayIcon(QIcon(str(ICON)), self)
+        menu = QMenu(self)
+        for text, slot in (("Show MAACRO", self.bring_up), ("Stop", self.stop_all), ("Quit", self.close)):
+            action = QAction(text, menu)
+            action.triggered.connect(slot)
+            menu.addAction(action)
+        tray.setContextMenu(menu)
+        tray.activated.connect(lambda reason: self.bring_up()
+                               if reason in (QSystemTrayIcon.ActivationReason.DoubleClick,
+                                             QSystemTrayIcon.ActivationReason.Trigger) else None)
+        tray.show()
+        self._tray_timer = QTimer(self, interval=2000, timeout=self._update_tray)
+        self._tray_timer.start()
+        self._update_tray(tray)
+        return tray
+
+    def _update_tray(self, tray=None) -> None:
+        tray = tray or self.tray
+        if tray is not None:
+            state = "running" if self.busy() else "not running"
+            tray.setToolTip(f"MAACRO v{__version__} — {self.game.name}, {state}")
+
+    def bring_up(self) -> None:
+        if self.isMinimized():
+            self.showNormal()
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def stop_all(self) -> None:
+        """Stop whatever is running, in every game."""
+        for view in self.views.values():
+            for name in ("stop",):
+                stop = getattr(view, name, None)
+                if callable(stop):
+                    stop()
+            page = getattr(view, "main_page", None)
+            stop_macro = getattr(page, "stop_macro", None)
+            if callable(stop_macro):
+                stop_macro()
 
     # --- games -------------------------------------------------------------
     def view(self, key: str) -> QWidget:
@@ -92,7 +142,14 @@ class MainWindow(QMainWindow):
             widget = BY_KEY[key].build(self.games)
             self.games.addWidget(widget)
             self.views[key] = widget
+            self._tell_active(key, widget)
         return self.views[key]
+
+    def _tell_active(self, key: str, widget) -> None:
+        """Only the game on screen may start its macro (hotkeys, resume, schedules)."""
+        set_active = getattr(widget, "set_active", None)
+        if set_active is not None:
+            set_active(key == getattr(self, "game", GAMES[0]).key)
 
     def _build_others(self) -> None:
         if self._closing:
@@ -122,6 +179,8 @@ class MainWindow(QMainWindow):
     def _show(self, game: Game) -> None:
         self.game = game
         self.games.setCurrentWidget(self.view(game.key))
+        for key, widget in self.views.items():
+            self._tell_active(key, widget)
         self._buttons[game.key].setChecked(True)
         if self._remember:
             save_game(game.key)
@@ -133,6 +192,8 @@ class MainWindow(QMainWindow):
     # --- closing -------------------------------------------------------------
     def closeEvent(self, event) -> None:
         self._closing = True
+        if getattr(self, "tray", None) is not None:
+            self.tray.hide()
         for view in self.views.values():
             shutdown = getattr(view, "shutdown", None)
             if shutdown is not None:

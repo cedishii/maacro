@@ -98,7 +98,11 @@ def main() -> int:
     window = MainWindow()
     window.show()
     splash.close()
-    return app.exec()
+    code = app.exec()
+    # End for sure: a thread still running (a bot, a reader) kept the process alive after
+    # the window closed (live 2026-12-02), and then MAACRO wouldn't open again (one copy only).
+    import os
+    os._exit(code)
 
 
 def move_old_layout() -> None:

@@ -20,7 +20,18 @@
   Level / Back to Lobby); wins and losses (Defeat has no Next Level) are counted. The default plan
   (Hidden Village) won a full match on its own.
 - **Stops the moment you switch away from Roblox** (on by default): nothing more is pressed and
-  Roblox is never brought back in front.
+  Roblox is never brought back in front. Nothing is pressed unless Roblox is really in front.
+- **Anime Crossover: F1 / F3 start and stop** (the keys on the Settings page), only while it's the
+  open game; Anime Adventures' start (F1, resume, schedule, Discord) only works while it is.
+- **Anime Crossover: Placement page.** Take a screenshot of the view you play from, pin units on it
+  (keys 1-7, one colour each), set each unit's wave and Auto (top / bottom, from which wave) and
+  where Ready goes; Save writes the plan. The screenshot is also the view the walk and spots are
+  matched against.
+- **Picks up where you are:** at the walk's end it doesn't walk; mid-match at the plan's spot it
+  counts the units already down (by the names in the plan's `units` line), switches their Auto on
+  and places only the missing ones. Ready is pressed until the vote counts.
+- **Tray icon** while MAACRO is open (Show / Stop / Quit), and MAACRO always ends when closed (a
+  leftover copy kept it from opening again).
 
 **Changed (0.3.0: one container per game)**
 - **Anime Adventures and Anime Crossover.** A game bar at the top of the window picks the game;

@@ -11,6 +11,9 @@
     ready                      press Ready on the "Start Game" vote
     auto 7 bot                 every key-7 unit placed so far: switch its bottom upgrade to Auto
     auto 1 top                 ... its top upgrade
+    auto 3 top at 0.41 0.77    only the key-3 unit at that spot (waits for it if it's still queued)
+    units 1 Modoro, 7 Boulmi   the unit on each hotbar key, by the name on its panel: a unit
+                               only counts as that key's when its panel shows this name
     wait for 1 7               wait until the key-1 and key-7 units placed so far are really
                                standing there (not only queued for coins); then the rest can be
                                pre-placed ("phantom": the game places them itself when there's money)
@@ -37,7 +40,8 @@ DEFAULT_PLAN_NAME = "Hidden Village"
 # spawn → left, then forward to the crossroads in front of the gate.
 DEFAULT_PLAN = """\
 # Hidden Village (Story). Zoom out before you press Start; the zoom is kept.
-# Keys: 1 Madara, 3 Goku, 4 Batman, 7 Bulma (2, 5, 6 not used).
+# Keys: 1 Madara, 3 Goku, 4 Batman, 7 Bulma (2, 5, 6 not used). Names as on their panels:
+units 1 Modoro, 3 Ca-Carrot, 4 Dark Knight, 7 Boulmi
 # Walk timed live 2026-12-02 (A 1.15 s, W 2.7 s); "Record walk" redoes it.
 walk a 1.15, w 2.7
 # Spots: the player's picture of 2026-12-02; they follow the view (plans/<name>.png).
@@ -70,7 +74,8 @@ class Step:
     rx: float = DEFAULT_RADIUS[0]
     ry: float = DEFAULT_RADIUS[1]
     path: str = ""                  # auto: "top" / "bot"
-    slots: tuple = ()               # wait for: hotbar keys
+    slots: tuple = ()               # wait for: hotbar keys; units: ((key, name), ...)
+    spot: tuple = ()                # auto ... at x y: only the unit standing there
     number: float = 0.0             # wave / wait
     walk: tuple = ()                # parsed walk steps
     sprint: bool = False
@@ -98,7 +103,10 @@ def parse_plan(text: str) -> list[Step]:
             continue
         low = " ".join(line.lower().split())
         try:
-            steps.append(_parse_line(low, number))
+            step = _parse_line(low, number)
+            if step.kind == "units":                       # the names as written (capitals)
+                step = _parse_line("units " + " ".join(line.split()[1:]), number)
+            steps.append(step)
         except ValueError as error:
             raise ValueError(f"line {number} ('{line}'): {error}") from None
     return steps
@@ -137,12 +145,22 @@ def _parse_line(low: str, number: int) -> Step:
         path = {"top": "top", "bot": "bot", "bottom": "bot"}.get(m.group(7) or "", "")
         return Step("place", number, low, slot=slot, count=count, x=x, y=y, rx=rx, ry=ry, path=path)
     if word == "auto":
-        m = re.fullmatch(r"(\w)\s+(top|bot|bottom)", rest)
+        m = re.fullmatch(rf"(\w)\s+(top|bot|bottom)(?:\s+at\s+{_NUM}\s+{_NUM})?", rest)
         if not m or m.group(1) not in SLOTS:
-            raise ValueError("should look like 'auto 1 top' or 'auto 7 bot'")
-        return Step("auto", number, low, slot=m.group(1), path="top" if m.group(2) == "top" else "bot")
+            raise ValueError("should look like 'auto 1 top', 'auto 7 bot' or 'auto 3 top at 0.41 0.77'")
+        spot = (float(m.group(3)), float(m.group(4))) if m.group(3) else ()
+        return Step("auto", number, low, slot=m.group(1), path="top" if m.group(2) == "top" else "bot",
+                    spot=spot)
     if word == "ready" and not rest:
         return Step("ready", number, low)
+    if word == "units":
+        pairs = []
+        for part in re.split(r"\s*,\s*", rest.strip()):
+            m = re.fullmatch(r"(\w)\s+(.+)", part.strip())
+            if not m or m.group(1) not in SLOTS:
+                raise ValueError("should look like 'units 1 Modoro, 3 Ca-Carrot, 7 Boulmi'")
+            pairs.append((m.group(1), m.group(2).strip()))
+        return Step("units", number, low, slots=tuple(pairs))
     if word == "wait" and rest.startswith("for"):
         keys = tuple(re.split(r"[\s,]+", rest[3:].strip())) if rest[3:].strip() else ()
         if not keys or any(k not in SLOTS for k in keys):
@@ -162,7 +180,7 @@ def _parse_line(low: str, number: int) -> Step:
         if rest not in inp.SCAN_CODES:
             raise ValueError(f"unknown key '{rest}'")
         return Step("key", number, low, slot=rest)
-    raise ValueError("unknown step (walk, place, ready, auto, wait for, wave, wait, key)")
+    raise ValueError("unknown step (walk, units, place, ready, auto, wait for, wave, wait, key)")
 
 
 def spot_candidates(step: Step, taken: list[tuple[float, float]], spacing: float = 0.016) -> list[tuple[float, float]]:

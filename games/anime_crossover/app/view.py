@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QButtonGroup, QComboBox, QFormLayout, QFrame, QHBoxLayout, QInputDialog, QLabel, QMessageBox,
     QPlainTextEdit, QPushButton, QStackedWidget, QToolButton, QVBoxLayout, QWidget,
@@ -82,8 +82,48 @@ class AnimeCrossoverView(QWidget):
         right.addWidget(self._plan_panel(), 3)
         right.addWidget(self._log_panel(), 2)
         columns.addLayout(right, 3)
-        root.addWidget(page, 1)
+        from .placement_page import PlacementPage
+        self.placement = PlacementPage(lambda: self.plan_box.currentText(), plans_dir,
+                                       capture=self._capture_roblox, log=self.log)
+        self.placement.saved.connect(self._placement_saved)
+        self.pages = QStackedWidget()
+        self.pages.addWidget(page)
+        self.pages.addWidget(self.placement)
+        root.addWidget(self.pages, 1)
         self._show_mode()
+
+        # F1 / F3 (the keys set on the Settings page) start / stop - only while this game is
+        # the one open (live: F1 pressed for Crossover started the Anime Adventures macro).
+        self.active = True
+        self._keys_down: set[int] = set()
+        self._hotkeys = QTimer(self, interval=80, timeout=self._poll_hotkeys)
+        self._hotkeys.start()
+
+    def set_active(self, on: bool) -> None:
+        self.active = on
+
+    def hotkeys(self) -> tuple[int, int]:
+        from .shared import AppSettings, hotkey_vk
+        try:
+            s = AppSettings.load()
+            return hotkey_vk(s.start_key) or 0x70, hotkey_vk(s.stop_key) or 0x72
+        except Exception:
+            return 0x70, 0x72                                       # F1, F3
+
+    def _poll_hotkeys(self) -> None:
+        if not self.active:
+            self._keys_down.clear()
+            return
+        from .shared import inp
+        start_vk, stop_vk = getattr(self, "_vks", None) or self.hotkeys()
+        self._vks = (start_vk, stop_vk)
+        for vk, action in ((start_vk, self.start), (stop_vk, self.stop)):
+            if inp.is_pressed(vk):
+                if vk not in self._keys_down:
+                    self._keys_down.add(vk)
+                    action()
+            else:
+                self._keys_down.discard(vk)
 
     # --- layout -------------------------------------------------------------------
     def _sidebar(self) -> QWidget:
@@ -97,15 +137,25 @@ class AnimeCrossoverView(QWidget):
         brand.setAlignment(Qt.AlignmentFlag.AlignCenter)
         side.addWidget(brand)
         group = QButtonGroup(self)
-        button = QToolButton(objectName="NavButton")
-        button.setText("▦\nMain")
-        button.setCheckable(True)
-        button.setChecked(True)
-        button.setFixedSize(68, 54)
-        group.addButton(button)
-        side.addWidget(button, alignment=Qt.AlignmentFlag.AlignHCenter)
+        self.nav = {}
+        for index, (icon, text) in enumerate((("▦", "Main"), ("◎", "Placement"))):
+            button = QToolButton(objectName="NavButton")
+            button.setText(f"{icon}\n{text}")
+            button.setCheckable(True)
+            button.setChecked(index == 0)
+            button.setFixedSize(68, 54)
+            button.clicked.connect(lambda _=False, i=index: self.show_page(i))
+            group.addButton(button)
+            side.addWidget(button, alignment=Qt.AlignmentFlag.AlignHCenter)
+            self.nav[text] = button
         side.addStretch()
         return sidebar
+
+    def show_page(self, index: int) -> None:
+        if index == 1:
+            self.placement.reload()              # the plan picked on Main
+        self.pages.setCurrentIndex(index)
+        self.nav["Main" if index == 0 else "Placement"].setChecked(True)
 
     def _mode_panel(self) -> QFrame:
         frame, layout = panel("Mode")
@@ -165,8 +215,9 @@ class AnimeCrossoverView(QWidget):
     def _run_panel(self) -> QFrame:
         frame, layout = panel("Run")
         row = QHBoxLayout()
-        self.start_button = QPushButton("Start", objectName="StartButton")
-        self.stop_button = QPushButton("Stop")
+        start_vk, stop_vk = self.hotkeys()
+        self.start_button = QPushButton(f"Start (F{start_vk - 0x6F})", objectName="StartButton")
+        self.stop_button = QPushButton(f"Stop (F{stop_vk - 0x6F})")
         self.start_button.clicked.connect(self.start)
         self.stop_button.clicked.connect(self.stop)
         row.addWidget(self.start_button)
@@ -220,6 +271,18 @@ class AnimeCrossoverView(QWidget):
             self.plan_box.setCurrentText(current)
         self.plan_box.blockSignals(False)
         self._plan_picked(self.plan_box.currentText())
+
+    @staticmethod
+    def _capture_roblox():
+        from .shared import capture_window, find_roblox_window
+        hwnd = find_roblox_window()
+        return capture_window(hwnd) if hwnd else None
+
+    def _placement_saved(self, name: str) -> None:
+        """The Placement page wrote the plan: show it on Main."""
+        if self.plan_box.currentText() == name:
+            self._plan_picked(name)
+        self.plan_note.setText("Updated from the Placement page.")
 
     def _plan_picked(self, name: str) -> None:
         if not name:
@@ -375,6 +438,7 @@ class AnimeCrossoverView(QWidget):
 
     def stop(self) -> None:
         if self.busy():
+            self.log("Stopping…", "Info")
             self.picker.requestInterruption()
 
     def _summary(self) -> str:

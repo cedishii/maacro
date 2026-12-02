@@ -198,9 +198,17 @@ class MatchRunner(StagePicker):
                 self.finish(lines)
                 continue
             if kind == "match":
+                if told != "match" and self.already_there():
+                    # Standing where the walk ends: pick the plan up from here (units already
+                    # down are counted, missing ones placed, Auto switched on where it's off).
+                    self.log.emit("A match is going and you're at the plan's spot — picking it up from here.",
+                                  "Info")
+                    told = "match"
+                    self.play_match(resume=True)
+                    continue
                 if told != "match":
-                    self.log.emit("A match is already going — waiting for its end (the plan starts "
-                                  "with the next one).", "Info")
+                    self.log.emit("A match is going and you're not where the plan's walk ends — waiting for "
+                                  "its end (the plan starts with the next one).", "Info")
                     told = "match"
                 self.status.emit("Waiting for the end of this match")
                 self._sleep(3)
@@ -223,21 +231,31 @@ class MatchRunner(StagePicker):
         self.start_stage()
 
     # --- the match ----------------------------------------------------------------
-    def play_match(self) -> None:
+    def play_match(self, resume: bool = False) -> None:
+        """Play the plan. resume: the match (or the plan) is already under way - no walk,
+        no Ready once it's started, and units already standing at their spots are counted."""
         self.placed = {}
         self.names = {}
         self.pending_auto = []
+        self.ready_wanted = False
         self.view = None
+        self.resuming = resume
+        self.fixed_names = {}
+        for step in self.plan:
+            if step.kind == "units":
+                self.fixed_names.update(dict(step.slots))
+        self.names = dict(self.fixed_names)
         started = time.monotonic()
-        if not any(step.kind == "walk" for step in self.plan):
+        if resume or not any(step.kind == "walk" for step in self.plan):
             self.align_view()
-        self.log.emit(f"Match start — playing the plan ({len(self.plan)} steps).", "Info")
+        self.log.emit(f"{'Picking up' if resume else 'Match start —'} the plan ({len(self.plan)} steps).", "Info")
         for index, step in enumerate(self.plan, start=1):
             self._check()
             self.status.emit(f"Step {index}/{len(self.plan)}: {step.describe()}")
             if self.ended():
                 self.log.emit("The match ended before the plan was done.", "Warn")
                 return
+            self.keep_ready()
             self.settle_autos()
             getattr(self, f"do_{step.kind}")(step)
         self.log.emit(f"Plan done ({(time.monotonic() - started) / 60:.1f} min) — waiting for the end.", "Info")
@@ -245,6 +263,7 @@ class MatchRunner(StagePicker):
         while self._clock() < deadline:
             if ms.screen(self.read()) == "end":
                 return
+            self.keep_ready()
             self.settle_autos()
             self.status.emit("Plan done — waiting for the end" + (
                 f" ({len(self.pending_auto)} queued unit(s) still to switch to Auto)" if self.pending_auto else ""))
@@ -269,8 +288,12 @@ class MatchRunner(StagePicker):
         return abs(tx - PLAYER[0]) <= 2 * WALK_CLOSE and abs(ty - PLAYER[1]) <= 2 * WALK_CLOSE
 
     def do_walk(self, step: Step) -> None:
+        if getattr(self, "resuming", False):
+            return                                   # already checked: standing at the plan's spot
         if self.already_there():
-            self.log.emit("Already standing where the walk ends — no walk.", "Info")
+            self.log.emit("Already standing where the walk ends — no walk (units already down are counted).",
+                          "Info")
+            self.resuming = True
             self.align_view()
             return
         self.log.emit(f"Walking: {step.text[5:]}", "Info")
@@ -299,12 +322,69 @@ class MatchRunner(StagePicker):
         self._sleep(0.4)
         self.align_view(walked=True)
 
-    def do_ready(self, step: Step) -> None:
-        button = ms.find(self.read(), "Ready") or ms.find(self.read(0.8), "Ready")   # 80 % reads it live
-        if button is None:
-            self.log.emit("No Ready button (the match already started?).", "Info")
-            return
-        self.click(button, "Ready")
+    def do_ready(self, step: Step | None = None) -> None:
+        """Press Ready and make sure the vote counted. Live 2026-12-02 15:03 "Ready" didn't
+        read once, MAACRO gave up and the whole 296 s timer ran out with everything queued."""
+        w = ms.wave(self.read_screen())
+        if w is not None and w[0] > 0:
+            return                                   # the match is already on
+        self.ready_wanted = True
+        for attempt in range(4):
+            point, lines = self.ready_point()
+            if point is None:
+                if ms.wave(lines) not in (None,) and ms.wave(lines)[0] > 0:
+                    return                                       # the match is on
+                if ms.screen(lines) not in ("prestart", None):
+                    return
+                self._sleep(0.8)
+                continue
+            self.click(point, "Ready")
+            self._sleep(0.8)
+            if not self.vote_open():
+                self.ready_wanted = False
+                return
+        self.log.emit("Ready didn't take yet — pressing it again between steps.", "Warn")
+
+    def ready_point(self):
+        """(where Ready is, the lines read). The word at 100 / 80 / 150 % size, or (the box
+        reads but not the word) just under "0/1 Votes"."""
+        lines = []
+        w, h = self.size()
+        for scale in (1.0, 0.8, 1.5):
+            lines = self.read(scale)
+            button = ms.find(lines, "Ready")
+            if button is not None and 0.38 * w < button.x + button.w / 2 < 0.62 * w and button.y < 0.35 * h:
+                return button, lines                             # only the one in the vote box
+            votes = next((l for l in lines if "vote" in ms.norm(l.text) or "wtes" in ms.norm(l.text)), None)
+            title = ms.find(lines, "Start Game")
+            if votes is not None and title is not None:
+                cx = title.x + title.w / 2
+                gap = (votes.y + votes.h / 2) - (title.y + title.h / 2)
+                return ss.Point(cx, votes.y + votes.h / 2 + 1.4 * gap), lines
+        return None, lines
+
+    def vote_open(self) -> bool:
+        """The Start Game box still waits for a vote ("0/1 Votes")."""
+        for scale in (1.0, 0.8):
+            lines = self.read(scale)
+            for line in lines:
+                t = ms.norm(line.text)
+                if ("vote" in t or "wtes" in t) and t.startswith(("0", "o")):
+                    return True
+            if ms.find(lines, "Start Game") is not None:
+                return ms.find(lines, "Ready") is not None
+        return False
+
+    def keep_ready(self) -> None:
+        """Between steps: Ready was asked for but the match hasn't started - press again."""
+        if getattr(self, "ready_wanted", False):
+            w = ms.wave(self.read_screen())
+            if w is not None and w[0] > 0:
+                self.ready_wanted = False
+            elif self.vote_open():
+                self.do_ready()
+            else:
+                self.ready_wanted = False
 
     def do_wave(self, step: Step) -> None:
         target = int(step.number)
@@ -317,6 +397,9 @@ class MatchRunner(StagePicker):
                 return
             self._sleep(1.5)
 
+    def do_units(self, step: Step) -> None:
+        pass                                          # read at the start of the match
+
     def do_wait(self, step: Step) -> None:
         self._sleep(step.number)
 
@@ -325,6 +408,9 @@ class MatchRunner(StagePicker):
         self._sleep(0.3)
 
     def do_place(self, step: Step) -> None:
+        if getattr(self, "resuming", False):
+            self.place_resuming(step)
+            return
         start = 0
         taken = self.placed.setdefault(step.slot, [])
         if (step.x, step.y) not in taken and self.unit_there(step.slot, step.x, step.y, quiet=True):
@@ -342,6 +428,31 @@ class MatchRunner(StagePicker):
                 continue
             if step.path:
                 x, y = self.placed[step.slot][-1]
+                if not getattr(self, "last_queued", False) and self.auto_on_open_panel(step.slot, step.path):
+                    continue
+                self.pending_auto.append((step.slot, x, y, step.path, self._clock()))
+                self.settle_autos(force=True)
+
+    def place_resuming(self, step: Step) -> None:
+        """Picking a plan up: for each unit of the step, a unit of that key already at the
+        next spot is counted (and its Auto switched on if it's off); only missing ones are placed."""
+        taken = self.placed.setdefault(step.slot, [])
+        for n in range(step.count):
+            label = f"key {step.slot} ({n + 1}/{step.count})" if step.count > 1 else f"key {step.slot}"
+            everyone = [p for spots in self.placed.values() for p in spots]
+            spots = spot_candidates(step, everyone)
+            if spots and self.unit_there(step.slot, *spots[0], quiet=True):
+                taken.append(spots[0])
+                self.log.emit(f"{label.capitalize()} is already down — counted.", "Info")
+                if step.path and not self.auto_on_open_panel(step.slot, step.path):
+                    self.pending_auto.append((step.slot, *spots[0], step.path, self._clock()))
+                continue
+            self.deselect()
+            if not self.place_one(step, label):
+                self.log.emit(f"Skipped {label}: not placed in {PLACE_GIVE_UP // 60} minutes.", "Warn")
+                continue
+            if step.path:
+                x, y = taken[-1]
                 if not getattr(self, "last_queued", False) and self.auto_on_open_panel(step.slot, step.path):
                     continue
                 self.pending_auto.append((step.slot, x, y, step.path, self._clock()))
@@ -449,7 +560,7 @@ class MatchRunner(StagePicker):
 
     def learn_name(self, slot: str) -> None:
         """After a placement the unit's panel shows it: remember its name."""
-        if slot in self.names:
+        if slot in self.names or getattr(self, "fixed_names", None):
             return
         w, h = self.size()
         name = ms.panel_name(self.read(), w, h)
@@ -457,6 +568,14 @@ class MatchRunner(StagePicker):
             self.names[slot] = name
 
     def do_auto(self, step: Step) -> None:
+        if step.spot:                                    # one unit, by its spot
+            x, y = step.spot
+            if self.unit_there(step.slot, x, y) and self.switch_auto(0 if step.path == "top" else 1):
+                self.log.emit(f"Auto {step.path} on for key {step.slot} at {x:.3f} {y:.3f}.", "Info")
+            else:
+                self.pending_auto.append((step.slot, x, y, step.path, self._clock()))
+            self.deselect()
+            return
         units = self.placed.get(step.slot, [])
         if not units:
             self.log.emit(f"Auto {step.path}: no key-{step.slot} units placed.", "Warn")
@@ -483,6 +602,11 @@ class MatchRunner(StagePicker):
         self.log.emit(f"Auto {step.path} on {done}/{len(units)} key-{step.slot} units.", level)
 
     def do_waitfor(self, step: Step) -> None:
+        if self.vote_open():
+            # Still before the start: queued units can't go down (no coins come in) - start it.
+            self.log.emit("Waiting for units before the start can't work (no coins come in) — pressing Ready.",
+                          "Info")
+            self.do_ready()
         want = [(slot, x, y) for slot in step.slots for x, y in self.placed.get(slot, [])]
         if not want:
             self.log.emit(f"Wait for: no key {', '.join(step.slots)} units placed.", "Warn")
@@ -520,6 +644,10 @@ class MatchRunner(StagePicker):
         if not name:
             return not self.names
         known = self.names.get(slot)
+        if not known and getattr(self, "fixed_names", None):
+            if not quiet:
+                self._why(slot, f"key {slot} has no name in the plan's 'units' line")
+            return False                               # the plan names its units: never guess
         if known:
             if ss.name_score(name, known) >= 0.8:
                 return True

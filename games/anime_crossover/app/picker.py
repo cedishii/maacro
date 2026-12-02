@@ -66,9 +66,29 @@ class StagePicker(QThread):
 
     def act(self, name: str, *args, **kwargs):
         """Every key press / click goes through here: checked first, so nothing
-        is pressed (and Roblox isn't brought back) once you've switched away."""
+        is pressed (and Roblox isn't brought back) once you've switched away -
+        and nothing at all unless Roblox is really the window in front (live
+        2026-12-02 16:04: Roblox didn't come up, the walk's keys went into
+        MAACRO's own window and garbled the plan text)."""
         self._check()
+        if name != "key_up":
+            self.bring_roblox()
         return getattr(inp, name)(*args, **kwargs)
+
+    def bring_roblox(self) -> None:
+        if not self.hwnd or self.foreground() == self.hwnd:
+            if self.hwnd:
+                self._had_focus = True
+            return
+        for _ in range(4):
+            inp.focus(self.hwnd)
+            if self.foreground() == self.hwnd:
+                self._had_focus = True
+                return
+            self._sleep_fn(0.25)
+        self.log.emit("Couldn't bring Roblox to the front — stopped without pressing anything. Click on "
+                      "Roblox once, then Start again.", "Error")
+        raise StopPicking("no focus")
 
     def _sleep(self, seconds: float) -> None:
         end = self._clock() + seconds

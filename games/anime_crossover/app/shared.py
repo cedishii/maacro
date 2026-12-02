@@ -11,3 +11,4 @@ from games.anime_adventures.app.vision.ocr import OcrLine, OcrReader, OcrWord  #
 from games.anime_adventures.app.vision.screens import _norm as norm, fuzzy_in  # noqa: F401
 from games.anime_adventures.app.lobby_start import parse_steps as parse_walk  # noqa: F401,E402
 from games.anime_adventures.app.walk_record import WalkRecorder  # noqa: F401,E402
+from games.anime_adventures.app.app_settings import AppSettings, hotkey_vk  # noqa: F401,E402

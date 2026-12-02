@@ -518,6 +518,12 @@ class MainPage(QWidget):
 
     # --- macro control -------------------------------------------------
     def start_macro(self) -> None:
+        if not getattr(self, "game_active", True):
+            # Another game is open in the window (live 2026-12-02 16:04: F1 started this
+            # macro inside an Anime Crossover match - it pressed Q / O / unit keys there).
+            self.log_panel.log("Anime Adventures isn't the open game — its start (F1, resume, schedule, "
+                               "Discord) is ignored. Pick Anime Adventures at the top first.", "Warn")
+            return
         if self.stats.running or any(t.isRunning() for t in self.macros.values()):
             return
         if not getattr(self, "_update_answered", False) and self_update.code_changed():

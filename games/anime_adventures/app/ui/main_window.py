@@ -223,6 +223,10 @@ class AnimeAdventuresView(QWidget):
                 self.main_page.log_panel.log(f"{name} stopped unexpectedly — restarting it.", "Warn")
                 thread.start()
 
+    def set_active(self, on: bool) -> None:
+        """The window shows this game (or another one): only then may its macro start."""
+        self.main_page.game_active = on
+
     def busy(self) -> bool:
         """A macro is running (the window won't switch games then)."""
         return bool(self.main_page.stats.running
