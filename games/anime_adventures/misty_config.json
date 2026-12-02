@@ -1,21 +1,19 @@
 {
   "placement_order": [
+    "3",
     "6",
     "5",
     "5",
     "5",
-    "1",
-    "1",
-    "4",
-    "4",
     "3",
-    "2",
-    "2"
+    "3",
+    "1",
+    "1"
   ],
   "unit_names": {
     "1": "Elyssia",
     "2": "Fishi",
-    "3": "Water Goddess",
+    "3": "Misty",
     "4": "Phoenix",
     "5": "C.E.O.",
     "6": "Bulby"
@@ -23,9 +21,8 @@
   "upgrade_priority": [
     "6",
     "5",
-    "1",
-    "4",
-    "2"
+    "3",
+    "1"
   ],
   "place_units": true,
   "skip_placing_mid_match": false,
@@ -42,24 +39,42 @@
   "actions": [],
   "after_match": "none",
   "upgrade_caps": {
-    "3": 1
+    "1": 1
   },
-  "place_from_wave": {
-    "1": 4,
-    "2": 4,
-    "3": 3,
-    "4": 4
-  },
+  "place_from_wave": {},
   "upgrade_from_wave": {
-    "1": 10,
-    "2": 10,
-    "4": 10
+    "3": 4,
+    "5": 4,
+    "6": 4,
+    "1": 4
   },
   "lobby_start": true,
   "lobby_walk": "d 5",
   "lobby_walk_extra": "s 0.5",
   "day_only": true,
-  "air_units": [
-    "4"
+  "misty_after": "replay",
+  "party_wait": "off",
+  "air_units": [],
+  "place_waves": {
+    "3": [
+      0,
+      3,
+      4
+    ],
+    "6": [
+      1
+    ],
+    "5": [
+      1,
+      2,
+      2
+    ],
+    "1": [
+      4,
+      4
+    ]
+  },
+  "optional_units": [
+    "3"
   ]
 }
