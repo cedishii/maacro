@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+**Changed (0.3.0: one container per game)**
+- **Anime Adventures and Anime Crossover.** A game bar at the top of the window picks the game;
+  each game has its own sidebar and pages. Everything MAACRO did so far is **Anime Adventures**
+  (unchanged); **Anime Crossover** is new and has nothing to play yet. The game open last opens
+  next time; while a macro runs the window stays on its game.
+- **New layout.** Shared parts (window, theme, updates) are in `maacro/`; each game is in
+  `games/<game>/`, its code in `app/` and its settings, maps, recordings, profiles, runs and logs
+  next to it.
+- **Your files move by themselves.** On the first start after the update, the settings, maps,
+  recordings, profiles, runs and logs next to `main.py` move into `games/anime_adventures/`.
+  Settings, profiles, recordings and maps are copied to `old_layout_backup/` first (with a list
+  of every move); a file already in the new place is never overwritten.
+
 **Fixed**
 - **Misty Village: Replay wasn't pressed after a win.** F was pressed every 3 s for 80 s to close a
   unit manager over the end screen (the shop closer's own F undid it; F toggles), Replay was never

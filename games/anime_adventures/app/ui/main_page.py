@@ -16,7 +16,9 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from .. import night_guard, relaunch, self_update, setup_check
+from maacro import self_update
+
+from .. import night_guard, relaunch, setup_check
 from ..loss_replay import LossReplay, latest_replay
 from ..play_record import (InputRecorder, find_recording, label, loading_title,
                            map_parts, new_recording, recording_key, with_play_replay)

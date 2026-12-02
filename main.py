@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QApplication
 # Optional captcha helper: the installed `screen_numbers` package if there is
 # one, else a stand-in that reads nothing (the player types). Appended last,
 # so an installed copy always wins.
-sys.path.append(str(Path(__file__).resolve().parent / "maacro" / "_fallback"))
+sys.path.append(str(Path(__file__).resolve().parent / "games" / "anime_adventures" / "app" / "_fallback"))
 
 # The rest of MAACRO is loaded in main(), after the "starting" box is up:
 # loading it (numpy, OpenCV, text recognition…) is most of the start-up time.
@@ -39,7 +39,8 @@ def already_running() -> bool:
 
 
 def log_crashes() -> None:
-    """Write any uncaught error to logs/YYYY-MM-DD.log.
+    """Write any uncaught error to the open game's logs/YYYY-MM-DD.log
+    (games/<game>/logs, next to its macro log).
 
     The shortcut runs pythonw.exe (no console window), so without this a
     crash outside the macro loop would vanish without a trace."""
@@ -47,11 +48,11 @@ def log_crashes() -> None:
     import traceback
     from datetime import datetime
 
-    log_dir = Path(__file__).resolve().parent / "logs"
-
     def write(exc_type, exc, tb) -> None:
         try:
-            log_dir.mkdir(exist_ok=True)
+            from games.registry import last_game
+            log_dir = last_game().logs
+            log_dir.mkdir(parents=True, exist_ok=True)
             now = datetime.now()
             text = "".join(traceback.format_exception(exc_type, exc, tb)).rstrip()
             with open(log_dir / f"{now:%Y-%m-%d}.log", "a", encoding="utf-8") as file:
@@ -90,13 +91,25 @@ def main() -> int:
     app.setApplicationName("MAACRO")
     app.setWindowIcon(QIcon(str(ICON)))
     splash = starting_box()
-    from maacro.ui.main_window import MainWindow
+    move_old_layout()
     from maacro.ui.theme import STYLESHEET
+    from maacro.ui.window import MainWindow
     app.setStyleSheet(STYLESHEET)
     window = MainWindow()
     window.show()
     splash.close()
     return app.exec()
+
+
+def move_old_layout() -> None:
+    """First start after the games/ update: the old files at the top go into
+    games/anime_adventures (backup in old_layout_backup/). See maacro/migrate.py."""
+    from maacro import migrate
+    try:
+        if migrate.needed():
+            migrate.migrate()
+    except OSError:
+        pass        # never stop MAACRO from opening; the files stay where they were
 
 
 def starting_box():

@@ -1,15 +1,15 @@
-"""The MAACRO window: sidebar on the left, pages on the right."""
+"""Anime Adventures in the MAACRO window: its sidebar on the left, its pages
+on the right. The window itself (title, game picker) is maacro/ui/window.py."""
 from __future__ import annotations
 
 import time
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
-    QButtonGroup, QHBoxLayout, QLabel, QMainWindow, QStackedWidget,
+    QButtonGroup, QHBoxLayout, QLabel, QStackedWidget,
     QToolButton, QVBoxLayout, QWidget,
 )
 
-from .. import __version__
 from ..capture import CaptureThread
 from ..detector import DetectorThread
 from ..modes import light_mode
@@ -43,18 +43,6 @@ NORMAL_CAPTURE_MS, LIGHT_CAPTURE_MS = 200, 333    # 5 or 3 pictures a second
 NORMAL_READ_MS, LIGHT_READ_MS = 250, 500          # 4 or 2 screen reads a second
 
 
-def lower_priority() -> None:
-    """Run MAACRO below normal priority, so Roblox gets the CPU first."""
-    try:
-        import ctypes
-        kernel32 = ctypes.WinDLL("kernel32")
-        kernel32.GetCurrentProcess.restype = ctypes.c_void_p
-        kernel32.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint]
-        kernel32.SetPriorityClass(kernel32.GetCurrentProcess(), 0x4000)   # BELOW_NORMAL
-    except (OSError, AttributeError):
-        pass
-
-
 def placeholder_page(title: str, note: str) -> QWidget:
     page = QWidget()
     layout = QVBoxLayout(page)
@@ -65,24 +53,17 @@ def placeholder_page(title: str, note: str) -> QWidget:
     return page
 
 
-class MainWindow(QMainWindow):
-    def __init__(self):
-        super().__init__()
-        self.setWindowTitle(f"MAACRO v{__version__}")
-        from PySide6.QtWidgets import QApplication
-        from .widgets import WheelGuard
-        self._wheel_guard = WheelGuard(self)          # the wheel scrolls pages, never changes boxes
-        QApplication.instance().installEventFilter(self._wheel_guard)
-        self.resize(1280, 760)
-        self.setMinimumSize(1000, 600)
+class AnimeAdventuresView(QWidget):
+    """Everything Anime Adventures: sidebar, pages, the capture and
+    screen-reading threads. One of the game containers in the window."""
 
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
         self.stats = SessionStats(self)
 
-        central = QWidget()
-        root = QHBoxLayout(central)
+        root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
-        self.setCentralWidget(central)
 
         sidebar = QWidget(objectName="Sidebar")
         sidebar.setFixedWidth(84)
@@ -143,7 +124,6 @@ class MainWindow(QMainWindow):
         # priority once it's open (while starting it needs the CPU).
         self._closing = False
         QTimer.singleShot(200, self._start_watching)
-        QTimer.singleShot(5000, lower_priority)
         # The other pages are built quietly, one at a time, once the window is
         # up, so the first click on any of them is instant too.
         QTimer.singleShot(1500, self._build_next_page)
@@ -212,7 +192,7 @@ class MainWindow(QMainWindow):
         shows the game (Main, Detection, Recorder) on screen. Otherwise one
         picture and one read a second."""
         page = self.pages.currentWidget()
-        visible = self.isVisible() and not self.isMinimized()
+        visible = self.isVisible() and not self.window().isMinimized()
         running = self.main_page.stats.running or any(t.isRunning() for t in self.main_page.macros.values())
         shows_game = visible and page is not None and page in (self.main_page, self.recorder_page,
                                                                self.detection_page)
@@ -243,7 +223,15 @@ class MainWindow(QMainWindow):
                 self.main_page.log_panel.log(f"{name} stopped unexpectedly — restarting it.", "Warn")
                 thread.start()
 
-    def closeEvent(self, event) -> None:
+    def busy(self) -> bool:
+        """A macro is running (the window won't switch games then)."""
+        return bool(self.main_page.stats.running
+                    or any(t.isRunning() for t in self.main_page.macros.values()))
+
+    def shutdown(self) -> None:
+        """Stop everything (the window is closing)."""
+        if self._closing:
+            return
         self._closing = True
         self.main_page.shutdown()
         if self.recorder_page is not None:
@@ -252,4 +240,6 @@ class MainWindow(QMainWindow):
             thread.requestInterruption()
         for thread in (self.detector, self.capture):
             thread.wait(3000)
-        super().closeEvent(event)
+
+
+MainWindow = AnimeAdventuresView     # the old name (tests, scripts)

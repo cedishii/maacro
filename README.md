@@ -78,7 +78,7 @@ controller and its own settings tab on the Configs page; only one runs at a time
 Story, Infinite and Challenge can also **start from the lobby by itself** (their Configs tab):
 Areas → Play Area / Challenges → walk into a door → (map → act / Infinite → difficulty →
 Select) → play. **Record** the walk once by walking it yourself (camera turns included); a
-failed step saves what MAACRO saw in `logs/lobby/`. A walk is steps separated by commas, timed
+failed step saves what MAACRO saw in `games/anime_adventures/logs/lobby/`. A walk is steps separated by commas, timed
 to the millisecond:
 
 | Step | Does |
@@ -94,35 +94,46 @@ to the millisecond:
 - **Infinity Castle** (Infinity Mansion) — start it inside the castle. It plays a room, then
   presses Next Room (or Retry after a defeat), forever, until you stop it. No lobby,
   matchmaking or captcha. Damage units (ticked on their unit card) go in the circled path
-  zones of `maps/infinity_mansion/`; the other units are kept out of them.
+  zones of `games/anime_adventures/maps/infinity_mansion/`; the other units are kept out of them.
 
 All modes recover by themselves when a screen gets stuck (retries, then other ways
 to get past it, then a beep after 10 minutes) and click Reconnect after a disconnect.
 
 ## Layout
 
-- `maacro/capture.py` — finds the Roblox window and captures it
-- `maacro/vision/ocr.py` — reads text off the screen (Windows built-in text recognition)
-- `maacro/vision/screens.py` — decides which game screen is showing
-- `maacro/game_state.py` — steadies detection, counts each win/loss once
-- `maacro/detector.py` — background thread tying capture + detection together
-- `maacro/stats.py` — wins, losses, win rate, session time
-- `maacro/history.py` — all-time results from `runs/runs.csv` (Stats page), map-name matching
-- `maacro/goals.py`, `maacro/app_settings.py` — session goals and app-wide settings
-- `maacro/relaunch.py` — server links and auto-rejoin
-- `maacro/profiles.py` — saved setups and share codes; `maacro/auto_profile.py` — picked by map
-- `maacro/remote.py` — Discord remote control (bot commands)
-- `maacro/lobby_start.py` — starting a stage from the lobby; `maacro/walk_record.py` — recording the walk
-- `maacro/play_record.py` — recording your play per map and playing it back;
-  `maacro/raw_input.py` — reading the real keyboard and mouse (read only)
-- `maacro/night_guard.py` — overnight: keep awake, resume, start with Windows, fresh Roblox;
-  `maacro/loss_replay.py` — loss replay videos
-- `maacro/unit_plan.py` — per-unit upgrade limits and wave timing; `maacro/setup_check.py` — setup check
-- `maacro/macro.py` — the Summer Event controller (run loop, placing, upgrading, cards)
-- `maacro/infinity_castle/` — the Infinity Castle controller, settings and map zones
-- `maacro/modes.py` — the list of modes (controller + settings per mode)
-- `maacro/ui/` — the window, pages and theme
-- `FLOW.md` — how one run works, step by step
+MAACRO holds one container per game. The bar at the top of the window picks the game.
+
+- `main.py`, `maacro/` — the shared shell: the window and game bar (`maacro/ui/window.py`), theme,
+  updates, and moving the old one-game layout into its container (`maacro/migrate.py`)
+- `games/registry.py` — the list of games
+- `games/anime_adventures/` — **Anime Adventures**: code in `app/`, and next to it its settings
+  (`config.json`, `misty_config.json`, …), `maps/`, `recordings/`, `profiles/`, `runs/` and `logs/`
+- `games/anime_crossover/` — **Anime Crossover** (new, nothing to play yet)
+
+Inside `games/anime_adventures/`:
+
+- `app/capture.py` — finds the Roblox window and captures it
+- `app/vision/ocr.py` — reads text off the screen (Windows built-in text recognition)
+- `app/vision/screens.py` — decides which game screen is showing
+- `app/game_state.py` — steadies detection, counts each win/loss once
+- `app/detector.py` — background thread tying capture + detection together
+- `app/stats.py` — wins, losses, win rate, session time
+- `app/history.py` — all-time results from `runs/runs.csv` (Stats page), map-name matching
+- `app/goals.py`, `app/app_settings.py` — session goals and app-wide settings
+- `app/relaunch.py` — server links and auto-rejoin
+- `app/profiles.py` — saved setups and share codes; `app/auto_profile.py` — picked by map
+- `app/remote.py` — Discord remote control (bot commands)
+- `app/lobby_start.py` — starting a stage from the lobby; `app/walk_record.py` — recording the walk
+- `app/play_record.py` — recording your play per map and playing it back;
+  `app/raw_input.py` — reading the real keyboard and mouse (read only)
+- `app/night_guard.py` — overnight: keep awake, resume, start with Windows, fresh Roblox;
+  `app/loss_replay.py` — loss replay videos
+- `app/unit_plan.py` — per-unit upgrade limits and wave timing; `app/setup_check.py` — setup check
+- `app/macro.py` — the Summer Event controller (run loop, placing, upgrading, cards)
+- `app/infinity_castle/` — the Infinity Castle controller, settings and map zones
+- `app/modes.py` — the list of modes (controller + settings per mode)
+- `app/ui/` — the Anime Adventures pages
+- `FLOW.md` (in `games/anime_adventures/`) — how one run works, step by step
 
 ## Progress
 
@@ -131,7 +142,7 @@ to get past it, then a beep after 10 minutes) and click Reconnect after a discon
 3. [x] Run loop: Play → walk to ring → Find Match → (captcha: player) → vote Yes → Next → Return to lobby
    - F1 = start, F3 = stop (changeable in Settings). Uses the real mouse/keyboard while running.
 4. [x] In the match: place units (order on the Configs page), upgrade to Max via the unit manager, pick cards
-   - Numbers (card votes, yen) go through `maacro/vision/numbers.py` (`NumberReader`); providers are
+   - Numbers (card votes, yen) go through `games/anime_adventures/app/vision/numbers.py` (`NumberReader`); providers are
      registered in `PROVIDERS`, so another reader can be added later. The verification screen is
      read only by the optional captcha helper (`screen-number-typer`).
 5. [x] Drop tracking, Discord updates, settings

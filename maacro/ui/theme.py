@@ -33,6 +33,17 @@ QToolTip {{ background: {CARD}; color: {TEXT}; border: 1px solid {BORDER}; }}
 #NavButton:hover {{ background: {CARD}; color: {TEXT}; }}
 #NavButton:checked {{ background: {CARD}; color: {TEXT}; border-color: {ACCENT}; }}
 
+/* Game bar (top of the window: which game's pages are shown) */
+#GameBar {{ background: {PANEL}; border-bottom: 1px solid {BORDER}; }}
+#GameBar QLabel {{ background: transparent; }}
+#GameLabel {{ color: {MUTED}; font-size: 8.5pt; font-weight: 600; }}
+#GameButton {{
+    background: transparent; border: 1px solid transparent; border-radius: 13px;
+    color: {MUTED}; padding: 3px 14px; font-weight: 600;
+}}
+#GameButton:hover {{ background: {CARD}; color: {TEXT}; }}
+#GameButton:checked {{ background: {CARD}; color: {TEXT}; border-color: {ACCENT}; }}
+
 /* Panels and cards */
 #Panel {{ background: {PANEL}; border: 1px solid {BORDER}; border-radius: 10px; }}
 #Card {{ background: {CARD}; border: 1px solid {BORDER}; border-radius: 8px; }}

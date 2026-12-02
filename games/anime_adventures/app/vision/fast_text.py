@@ -59,10 +59,14 @@ fuzzy_in.__doc__ = _original.__doc__
 fuzzy_in._fast = True
 
 
+# This game's package ("games.anime_adventures.app"): only its modules are patched.
+_PACKAGE = __name__.rsplit(".vision.", 1)[0]
+
+
 def install() -> None:
     """Use the fast one everywhere screens.fuzzy_in was imported."""
     for module in list(sys.modules.values()):
-        if module is not None and getattr(module, "__name__", "").startswith("maacro") \
+        if module is not None and getattr(module, "__name__", "").startswith(_PACKAGE) \
                 and getattr(module, "fuzzy_in", None) is _original:
             module.fuzzy_in = fuzzy_in
 

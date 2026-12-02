@@ -1,0 +1,140 @@
+"""The MAACRO window: a game bar on top, the picked game's pages below.
+
+Each game (games/registry.py) is a container widget with its own sidebar and
+pages. The game open last is built first; the others are built quietly a
+moment later, so their timers (start at a time, resume after a restart,
+hotkeys, the Discord bot) work whichever game is on screen. While a macro
+runs the window stays on that game.
+"""
+from __future__ import annotations
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import (
+    QApplication, QButtonGroup, QHBoxLayout, QLabel, QMainWindow, QPushButton, QStackedWidget,
+    QVBoxLayout, QWidget,
+)
+
+from games.registry import BY_KEY, GAMES, Game, last_game, save_game
+
+from .. import __version__
+from .wheel_guard import WheelGuard
+
+BUILD_OTHERS_AFTER_MS = 1500
+
+
+def lower_priority() -> None:
+    """Run MAACRO below normal priority, so Roblox gets the CPU first."""
+    try:
+        import ctypes
+        kernel32 = ctypes.WinDLL("kernel32")
+        kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+        kernel32.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        kernel32.SetPriorityClass(kernel32.GetCurrentProcess(), 0x4000)   # BELOW_NORMAL
+    except (OSError, AttributeError):
+        pass
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, game: str | None = None, remember: bool = True):
+        super().__init__()
+        self.setWindowTitle(f"MAACRO v{__version__}")      # main.py finds the open copy by it
+        self._wheel_guard = WheelGuard(self)                 # the wheel scrolls pages, never changes boxes
+        QApplication.instance().installEventFilter(self._wheel_guard)
+        self.resize(1280, 800)
+        self.setMinimumSize(1000, 640)
+        self._remember = remember
+        self._closing = False
+
+        central = QWidget()
+        column = QVBoxLayout(central)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
+        self.setCentralWidget(central)
+
+        bar = QWidget(objectName="GameBar")
+        bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        bar.setFixedHeight(40)
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(14, 0, 14, 0)
+        row.setSpacing(6)
+        row.addWidget(QLabel("GAME", objectName="GameLabel"))
+        self._buttons: dict[str, QPushButton] = {}
+        group = QButtonGroup(self)
+        group.setExclusive(True)
+        for g in GAMES:
+            button = QPushButton(g.name, objectName="GameButton")
+            button.setCheckable(True)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.clicked.connect(lambda _=False, key=g.key: self.show_game(key))
+            group.addButton(button)
+            row.addWidget(button)
+            self._buttons[g.key] = button
+        row.addStretch()
+        self.note = QLabel("", objectName="Muted")
+        row.addWidget(self.note)
+        column.addWidget(bar)
+
+        self.games = QStackedWidget()
+        column.addWidget(self.games, 1)
+        self.views: dict[str, QWidget] = {}
+        self._note_timer = QTimer(self, singleShot=True, interval=4000, timeout=lambda: self.note.setText(""))
+
+        first = BY_KEY.get(game) if game else last_game()
+        self.game: Game = first or GAMES[0]
+        self._show(self.game)
+        QTimer.singleShot(BUILD_OTHERS_AFTER_MS, self._build_others)
+        QTimer.singleShot(5000, lower_priority)
+
+    # --- games -------------------------------------------------------------
+    def view(self, key: str) -> QWidget:
+        """The game's container (built now if it isn't yet)."""
+        if key not in self.views:
+            widget = BY_KEY[key].build(self.games)
+            self.games.addWidget(widget)
+            self.views[key] = widget
+        return self.views[key]
+
+    def _build_others(self) -> None:
+        if self._closing:
+            return
+        for g in GAMES:
+            if g.key not in self.views:
+                self.view(g.key)
+                QTimer.singleShot(200, self._build_others)     # one at a time
+                return
+
+    def busy(self) -> bool:
+        current = self.views.get(self.game.key)
+        return bool(current is not None and getattr(current, "busy", lambda: False)())
+
+    def show_game(self, key: str) -> bool:
+        """Switch to a game. Refused (False) while a macro runs."""
+        if key == self.game.key:
+            self._buttons[key].setChecked(True)
+            return True
+        if self.busy():
+            self._buttons[self.game.key].setChecked(True)
+            self._say(f"Stop {self.game.name} first to switch games.")
+            return False
+        self._show(BY_KEY[key])
+        return True
+
+    def _show(self, game: Game) -> None:
+        self.game = game
+        self.games.setCurrentWidget(self.view(game.key))
+        self._buttons[game.key].setChecked(True)
+        if self._remember:
+            save_game(game.key)
+
+    def _say(self, text: str) -> None:
+        self.note.setText(text)
+        self._note_timer.start()
+
+    # --- closing -------------------------------------------------------------
+    def closeEvent(self, event) -> None:
+        self._closing = True
+        for view in self.views.values():
+            shutdown = getattr(view, "shutdown", None)
+            if shutdown is not None:
+                shutdown()
+        super().closeEvent(event)

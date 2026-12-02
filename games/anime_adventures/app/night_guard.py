@@ -26,7 +26,8 @@ from pathlib import Path
 
 from .goals import parse_time
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[1]          # this game's data folder
+APP_ROOT = Path(__file__).resolve().parents[3]      # where main.py and .venv are
 RUN_FLAG = ROOT / "running.json"
 RESUME_WITHIN_HOURS = 12        # an older "running" mark is ignored
 RESUME_DELAY = 20               # s to wait (and let you press Stop) before resuming
@@ -85,7 +86,7 @@ def startup_dir() -> Path:
         "Programs" / "Startup"
 
 
-def launcher_text(root: Path = ROOT) -> str:
+def launcher_text(root: Path = APP_ROOT) -> str:
     pythonw = root / ".venv" / "Scripts" / "pythonw.exe"
     exe = pythonw if pythonw.exists() else Path(sys.executable).with_name("pythonw.exe")
     return (f'@echo off\r\ncd /d "{root}"\r\nstart "" "{exe}" "{root / "main.py"}"\r\n')

@@ -11,7 +11,7 @@ runs/
 # Local only: screenshots and the tests that read them
 screens/
 tests/
-maps/*_source.png
+games/*/maps/*_source.png
 
 # Per-mode settings (local)
 ic_config.json
@@ -28,4 +28,9 @@ challenge_config.json
 recordings/
 
 # Map drawings with other players on them (the zones JSON is kept)
-maps/general/misty_village_day_*.png
+games/anime_adventures/maps/general/misty_village_day_*.png
+
+# Which game was open last; the old-layout move (maacro/migrate.py)
+game.json
+.migrated
+old_layout_backup/

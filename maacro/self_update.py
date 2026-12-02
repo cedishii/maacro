@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def newest_code_time(root: Path = ROOT) -> float:
     """The newest modification time of MAACRO's code files."""
     newest = 0.0
-    for path in [root / "main.py", *(root / "maacro").rglob("*.py")]:
+    for path in [root / "main.py", *(root / "maacro").rglob("*.py"), *(root / "games").rglob("*.py")]:
         try:
             newest = max(newest, path.stat().st_mtime)
         except OSError:
