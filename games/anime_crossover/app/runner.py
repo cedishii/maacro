@@ -1,0 +1,611 @@
+"""Playing Anime Crossover: stage window → match plan → end screen → again.
+
+Start it anywhere:
+  * a stage window (Story / Elemental Caverns) open → picks the stage first;
+  * before the start (the "Start Game / Ready" vote) → plays the plan from the top;
+  * in a match it didn't start → waits for the end (it doesn't know where units are);
+  * the end screen → presses the end button (Replay / Next Level / Back to Lobby).
+After Replay the plan runs again from the spawn.
+"""
+from __future__ import annotations
+
+import time
+
+from PySide6.QtCore import Signal
+
+from . import align
+from . import match_screens as ms
+from . import picker as _picker
+from . import stage_select as ss
+from .picker import StagePicker, StopPicking
+from .plan import Step, parse_plan, spot_candidates
+from .shared import inp
+
+PLACE_TRIES = 6              # spots clicked before putting the unit away and trying again
+PLACE_GIVE_UP = 8 * 60       # s on one unit before skipping it
+RETRY_WAIT = 3.0             # s before trying a unit again
+HOLDING = 0.015              # screen change after the key: holding a unit (4-50 % seen, 0.2 % idle)
+PARK = (0.75, 0.13)          # where the mouse rests while comparing pictures (trees, no buttons)
+AUTO_WAIT = 4 * 60           # s to wait for queued units before switching their Auto
+PLAYER = (0.499, 0.52)       # where the camera keeps your character (fraction of the window)
+WALK_CLOSE = 0.012           # walk correction: close enough (fraction of the window)
+WALK_SPEED = (0.09, 0.17)    # measured: window fractions a second for A/D and W/S (zoomed out)
+WALK_STEPS = 8               # correction steps at most
+END_WAIT = 30 * 60           # s in a match before giving up waiting for the end
+LOBBY_WAIT = 90              # s after Back to Lobby / Next Level for something known
+
+
+class MatchRunner(StagePicker):
+    finished_run = Signal(bool)          # one match over: won?
+
+    def __init__(self, settings, plan_text: str, parent=None, reference=None, **kwargs):
+        super().__init__(settings, parent, **kwargs)
+        self.plan = parse_plan(plan_text)
+        self.reference = reference           # Path of the plan's view after the walk (or None)
+        self.view = None                     # reference → live view transform (align.py)
+        self.placed: dict[str, list[tuple[float, float]]] = {}
+        self.names: dict[str, str] = {}          # hotbar key → the unit's name on its panel
+        self.pending_auto: list[tuple] = []      # (key, x, y, top/bot, since): queued units still to switch
+        self._auto_checked = -1e9
+        self.wins = self.losses = 0
+
+    # --- helpers ------------------------------------------------------------
+    def size(self) -> tuple[int, int]:
+        frame = self._frame()
+        return frame.shape[1], frame.shape[0]
+
+    def at(self, x: float, y: float) -> tuple[float, float]:
+        w, h = self.size()
+        return x * w, y * h
+
+    def spot(self, x: float, y: float) -> tuple[float, float]:
+        """A plan spot in window pixels, moved the way the view moved."""
+        return self.at(*align.move(self.view, x, y))
+
+    def correct_walk(self, reference) -> None:
+        """Walk the rest of the way: where the reference's standing spot is in
+        this view tells which way and how far is left (the camera follows the
+        character, so the spot should be where the character is)."""
+        for _ in range(WALK_STEPS):
+            self._check()
+            matrix, _points = align.find_transform(reference, self._frame())
+            if matrix is None:
+                self._fail("After the walk this view doesn't match the plan's saved view, so the character "
+                           "isn't where the plan expects — stopped instead of placing units in the wrong "
+                           "places. Check the walk (Record walk) or the camera, then Save view again.")
+            tx, ty = align.move(matrix, *PLAYER)
+            ex, ey = tx - PLAYER[0], ty - PLAYER[1]
+            if abs(ex) <= WALK_CLOSE and abs(ey) <= WALK_CLOSE:
+                return
+            for error, (minus, plus), speed in ((ex, ("a", "d"), WALK_SPEED[0]), (ey, ("w", "s"), WALK_SPEED[1])):
+                if abs(error) <= WALK_CLOSE:
+                    continue
+                key = minus if error < 0 else plus
+                seconds = min(0.8, max(0.05, abs(error) / speed * 0.8))    # a bit short: no overshoot
+                self.act("key_down", key)
+                try:
+                    end = time.perf_counter() + seconds
+                    while time.perf_counter() < end:
+                        inp.precise_sleep(min(0.02, max(0.0, end - time.perf_counter())))
+                finally:
+                    inp.key_up(key)
+            self._sleep(0.5)
+        self.log.emit("Walk check: still a little off after the corrections — the spots follow the view.",
+                      "Info")
+
+    def align_view(self, walked: bool = False) -> None:
+        """After the walk: match this view with the plan's reference picture
+        (correcting the walk first), so the spots follow it."""
+        self.view = None
+        if self.reference is None:
+            return
+        frame = self._frame()
+        if self.reference.exists() and walked:
+            import cv2
+            reference = cv2.imread(str(self.reference))
+            if reference is not None:
+                self.correct_walk(reference)
+                frame = self._frame()
+        if not self.reference.exists():
+            self.log.emit("The plan has no saved view: the walk can't be checked and the spots are used "
+                          "as written. Stand where the walk ends and press 'Save view'.", "Warn")
+            return
+        import cv2
+        reference = cv2.imread(str(self.reference))
+        if reference is None:
+            return
+        self.view, points = align.find_transform(reference, frame)
+        if self.view is None:
+            self.log.emit(f"This view doesn't match the plan's picture ({points} points) — using the spots "
+                          "as written. Did the walk end somewhere else?", "Warn")
+        else:
+            dx, dy = align.move(self.view, 0.5, 0.5)
+            self.log.emit(f"View matched ({points} points; centre off by {dx - 0.5:+.3f}, {dy - 0.5:+.3f}).",
+                          "Info")
+
+    def read_screen(self):
+        """Lines for telling the screens apart. At the full 1920 width the
+        "Wave 10 / 25" line didn't read live; 80 % size reads it."""
+        lines = self.read()
+        if ms.screen(lines) is None and not ss.window_kind(lines):
+            smaller = self.read(0.8)
+            if ms.screen(smaller) is not None:
+                return smaller
+        return lines
+
+    def park(self) -> None:
+        self.act("move_to", self.hwnd, *self.at(*PARK))
+
+    def deselect(self) -> None:
+        """Click empty scenery: an open unit panel closes, so a panel showing
+        after clicking a spot belongs to the unit standing there."""
+        self.act("click", self.hwnd, *self.at(*PARK))
+        self._sleep(0.3)
+
+    def unit_there(self, slot: str, x: float, y: float, quiet: bool = False) -> bool:
+        """Click the spot (after closing any panel): is a key-`slot` unit standing there?
+        The spot is where its feet are; small units (Batman) are also tried a little higher."""
+        px, py = self.spot(x, y)
+        _, h = self.size()
+        for lift in (0.0, 0.014, 0.028):
+            self.deselect()
+            self.act("click", self.hwnd, px, py - lift * h)
+            self._sleep(0.7)
+            if self.right_unit(slot, quiet):
+                return True
+        return False
+
+    def holding(self, base, frame=None) -> float:
+        """How much the screen differs from `base` (taken with nothing held)."""
+        return ms.change(base, self._frame() if frame is None else frame)
+
+    # --- main loop ----------------------------------------------------------------
+    def run(self) -> None:
+        try:
+            self.hwnd = _picker.find_roblox_window()
+            if not self.hwnd:
+                self._fail("Roblox isn't open.")
+            self.loop()
+            self.result = "stopped"
+        except StopPicking as stop:
+            self.result = "stopped" if str(stop) == "stopped" else "failed"
+            if self.result == "stopped":
+                self.log.emit("Stopped.", "Info")
+        except Exception as error:               # never crash the window over one run
+            self.result = "failed"
+            self.log.emit(f"Stopped by an error: {error!r}", "Error")
+        finally:
+            try:
+                inp.release_all()
+            except Exception:
+                pass
+            self.status.emit("")
+
+    def loop(self) -> None:
+        told = None
+        while True:
+            self._check()
+            lines = self.read_screen()
+            kind = ms.screen(lines)
+            window = None if kind else ss.window_kind(lines)
+            if window and self.settings.mode in ("story", "caverns"):
+                self.pick_stage(lines)
+                continue
+            if kind == "prestart":
+                self.play_match()
+                continue
+            if kind == "end":
+                self.finish(lines)
+                continue
+            if kind == "match":
+                if told != "match":
+                    self.log.emit("A match is already going — waiting for its end (the plan starts "
+                                  "with the next one).", "Info")
+                    told = "match"
+                self.status.emit("Waiting for the end of this match")
+                self._sleep(3)
+                continue
+            if told != "unknown":
+                self.log.emit("Waiting for a stage window, a match start or an end screen…", "Info")
+                told = "unknown"
+            self.status.emit("Waiting")
+            self._sleep(2)
+
+    def pick_stage(self, lines) -> None:
+        kind = "story" if self.settings.mode == "story" else "caverns"
+        if ss.window_kind(lines) != kind:
+            self._fail(f"That's the {'Elemental Caverns' if kind == 'story' else 'Story'} window, but the "
+                       f"mode is {'Story' if kind == 'story' else 'Elemental Caverns'}.")
+        if kind == "story":
+            self.pick_story(lines)
+        else:
+            self.pick_cavern(lines)
+        self.start_stage()
+
+    # --- the match ----------------------------------------------------------------
+    def play_match(self) -> None:
+        self.placed = {}
+        self.names = {}
+        self.pending_auto = []
+        self.view = None
+        started = time.monotonic()
+        if not any(step.kind == "walk" for step in self.plan):
+            self.align_view()
+        self.log.emit(f"Match start — playing the plan ({len(self.plan)} steps).", "Info")
+        for index, step in enumerate(self.plan, start=1):
+            self._check()
+            self.status.emit(f"Step {index}/{len(self.plan)}: {step.describe()}")
+            if self.ended():
+                self.log.emit("The match ended before the plan was done.", "Warn")
+                return
+            self.settle_autos()
+            getattr(self, f"do_{step.kind}")(step)
+        self.log.emit(f"Plan done ({(time.monotonic() - started) / 60:.1f} min) — waiting for the end.", "Info")
+        deadline = self._clock() + END_WAIT
+        while self._clock() < deadline:
+            if ms.screen(self.read()) == "end":
+                return
+            self.settle_autos()
+            self.status.emit("Plan done — waiting for the end" + (
+                f" ({len(self.pending_auto)} queued unit(s) still to switch to Auto)" if self.pending_auto else ""))
+            self._sleep(3)
+        self._fail(f"No end screen after {END_WAIT // 60} minutes.")
+
+    def ended(self) -> bool:
+        return ms.screen(self.read()) == "end"
+
+    def already_there(self) -> bool:
+        """The view already matches the plan's saved view (standing where the walk ends)."""
+        if self.reference is None or not self.reference.exists():
+            return False
+        import cv2
+        reference = cv2.imread(str(self.reference))
+        if reference is None:
+            return False
+        matrix, _ = align.find_transform(reference, self._frame())
+        if matrix is None:
+            return False
+        tx, ty = align.move(matrix, *PLAYER)
+        return abs(tx - PLAYER[0]) <= 2 * WALK_CLOSE and abs(ty - PLAYER[1]) <= 2 * WALK_CLOSE
+
+    def do_walk(self, step: Step) -> None:
+        if self.already_there():
+            self.log.emit("Already standing where the walk ends — no walk.", "Info")
+            self.align_view()
+            return
+        self.log.emit(f"Walking: {step.text[5:]}", "Info")
+        self.act("focus", self.hwnd)
+        if step.sprint:
+            self.act("key_down", "shift")
+        try:
+            for part in step.walk:
+                self._check()
+                if part.turn:
+                    self.act("turn_camera", part.turn)
+                    continue
+                for key in part.keys:
+                    self.act("key_down", key)
+                try:
+                    end = time.perf_counter() + part.seconds
+                    while time.perf_counter() < end:
+                        self._check()
+                        inp.precise_sleep(min(0.02, max(0.0, end - time.perf_counter())))
+                finally:
+                    for key in part.keys:
+                        inp.key_up(key)
+        finally:
+            if step.sprint:
+                inp.key_up("shift")
+        self._sleep(0.4)
+        self.align_view(walked=True)
+
+    def do_ready(self, step: Step) -> None:
+        button = ms.find(self.read(), "Ready") or ms.find(self.read(0.8), "Ready")   # 80 % reads it live
+        if button is None:
+            self.log.emit("No Ready button (the match already started?).", "Info")
+            return
+        self.click(button, "Ready")
+
+    def do_wave(self, step: Step) -> None:
+        target = int(step.number)
+        while True:
+            lines = self.read_screen()
+            if ms.screen(lines) == "end":
+                return
+            w = ms.wave(lines)
+            if w is not None and w[0] >= target:
+                return
+            self._sleep(1.5)
+
+    def do_wait(self, step: Step) -> None:
+        self._sleep(step.number)
+
+    def do_key(self, step: Step) -> None:
+        self.act("press", self.hwnd, step.slot)
+        self._sleep(0.3)
+
+    def do_place(self, step: Step) -> None:
+        start = 0
+        taken = self.placed.setdefault(step.slot, [])
+        if (step.x, step.y) not in taken and self.unit_there(step.slot, step.x, step.y, quiet=True):
+            # Already standing there (e.g. MAACRO was restarted mid-plan): count it, don't place another.
+            taken.append((step.x, step.y))
+            self.log.emit(f"Key {step.slot} is already at its spot — counted, not placed again.", "Info")
+            start = 1
+            if step.path and not self.auto_on_open_panel(step.slot, step.path):
+                self.pending_auto.append((step.slot, step.x, step.y, step.path, self._clock()))
+        self.deselect()
+        for n in range(start, step.count):
+            label = f"key {step.slot} ({n + 1}/{step.count})" if step.count > 1 else f"key {step.slot}"
+            if not self.place_one(step, label):
+                self.log.emit(f"Skipped {label}: not placed in {PLACE_GIVE_UP // 60} minutes.", "Warn")
+                continue
+            if step.path:
+                x, y = self.placed[step.slot][-1]
+                if not getattr(self, "last_queued", False) and self.auto_on_open_panel(step.slot, step.path):
+                    continue
+                self.pending_auto.append((step.slot, x, y, step.path, self._clock()))
+                self.settle_autos(force=True)
+
+    def auto_on_open_panel(self, slot: str, path: str) -> bool:
+        """Right after a placement the game opens that unit's panel: switch its
+        Auto there and then (no clicking the unit again, no reading which unit
+        it is - live, Batman's panel read too badly for that and its Auto never
+        went on)."""
+        toggles = self.panel_toggles()
+        if len(toggles) < 2:
+            return False
+        if self.switch_auto(0 if path == "top" else 1):
+            self.log.emit(f"Auto {path} on for key {slot} (right after placing).", "Info")
+            return True
+        return False
+
+    def settle_autos(self, force: bool = False) -> None:
+        """Switch Auto on for placed units that asked for it, once they stand
+        there (queued ones are tried again every few seconds)."""
+        if not self.pending_auto or (not force and self._clock() - self._auto_checked < 5):
+            return
+        self._auto_checked = self._clock()
+        for item in list(self.pending_auto):
+            slot, x, y, path, since = item
+            self._check()
+            if not self.unit_there(slot, x, y):
+                continue
+            self.pending_auto.remove(item)
+            if self.switch_auto(0 if path == "top" else 1):
+                self.log.emit(f"Auto {path} on for key {slot} at {x:.3f} {y:.3f}.", "Info")
+            else:
+                self.log.emit(f"Auto {path} for key {slot}: the switch didn't confirm.", "Warn")
+        self.deselect()
+        late = [item for item in self.pending_auto if self._clock() - item[4] > 20]
+        if late and self._clock() - getattr(self, "_late_told", -1e9) > 30:
+            self._late_told = self._clock()
+            keys = ", ".join(f"key {s}" for s, *_ in late)
+            self.log.emit(f"STILL NO AUTO on {len(late)} unit(s) ({keys}) — retrying; switch them by hand "
+                          "if this keeps up.", "Warn")
+
+    def place_one(self, step: Step, label: str) -> bool:
+        """Park the mouse, take a picture, press the key: the screen changes
+        (the range, green / red ground) = holding it. Click inside the oval:
+        when the screen is back to the picture, it's down (or queued: the game
+        places it by itself once there's money). Still holding after a few
+        spots → press the key again to put it away and retry later."""
+        taken = self.placed.setdefault(step.slot, [])
+        everyone = [p for spots in self.placed.values() for p in spots]
+        deadline = self._clock() + PLACE_GIVE_UP
+        told = False
+        self.deselect()                       # an open unit panel could sit under a spot (its buttons!)
+        while self._clock() < deadline:
+            if self.ended():
+                return False
+            self.park()
+            self._sleep(0.25)
+            base = self._frame()
+            self.act("press", self.hwnd, step.slot)
+            self._sleep(0.4)
+            held = self._frame()
+            moved = self.holding(base, held)
+            if moved < HOLDING:
+                if not told:
+                    self.log.emit(f"Key {step.slot} didn't pick up a unit — trying again.", "Info")
+                    told = True
+                self._sleep(RETRY_WAIT)
+                continue
+            for x, y in spot_candidates(step, everyone)[:PLACE_TRIES]:
+                self._check()
+                self.act("click", self.hwnd, *self.spot(x, y))
+                self._sleep(0.35)
+                lines = self.read()
+                was_queued = ms.queued(lines)
+                self.park()
+                self._sleep(0.3)
+                after = self._frame()
+                # Down = the picture is back to how it was before the key (closer to that
+                # than to the "holding" picture; moving enemies change both alike). A unit
+                # that only fits on roofs changes the screen by just ~4 %.
+                if ms.change(base, after) < ms.change(held, after):
+                    taken.append((x, y))
+                    self.last_queued = was_queued
+                    if was_queued:
+                        self.log.emit(f"Queued {label} at {x:.3f} {y:.3f} (not enough coins yet — the game "
+                                      "places it when there's money).", "Info")
+                    else:
+                        self.log.emit(f"Placed {label} at {x:.3f} {y:.3f}.", "Info")
+                        self.learn_name(step.slot)
+                    return True
+            self.act("press", self.hwnd, step.slot)                    # put it away
+            self._sleep(0.4)
+            if ms.screen(self.read_screen()) == "prestart":
+                # Before the start there's no money coming in and the game doesn't queue units
+                # (live: stuck 3 min on a Madara with 100 coins): start the match.
+                self.log.emit(f"{label} can't go down before the start — pressing Ready so money comes in.",
+                              "Info")
+                self.do_ready(step)
+            if not told:
+                self.log.emit(f"{label}: no spot in the oval took it — trying again.", "Warn")
+                told = True
+            self._sleep(RETRY_WAIT)
+        return False
+
+    def learn_name(self, slot: str) -> None:
+        """After a placement the unit's panel shows it: remember its name."""
+        if slot in self.names:
+            return
+        w, h = self.size()
+        name = ms.panel_name(self.read(), w, h)
+        if name and name not in self.names.values():
+            self.names[slot] = name
+
+    def do_auto(self, step: Step) -> None:
+        units = self.placed.get(step.slot, [])
+        if not units:
+            self.log.emit(f"Auto {step.path}: no key-{step.slot} units placed.", "Warn")
+            return
+        done = 0
+        waiting = list(units)
+        deadline = self._clock() + AUTO_WAIT
+        while waiting and self._clock() < deadline:
+            for x, y in list(waiting):
+                self._check()
+                if not self.unit_there(step.slot, x, y):
+                    continue                                    # queued: not there yet
+                waiting.remove((x, y))
+                if self.switch_auto(0 if step.path == "top" else 1):
+                    done += 1
+            if waiting:
+                if self.ended():
+                    break
+                self._sleep(RETRY_WAIT)
+        if waiting:
+            self.log.emit(f"Auto {step.path}: {len(waiting)} key-{step.slot} unit(s) never showed up "
+                          f"(still queued?).", "Warn")
+        level = "Info" if done == len(units) else "Warn"
+        self.log.emit(f"Auto {step.path} on {done}/{len(units)} key-{step.slot} units.", level)
+
+    def do_waitfor(self, step: Step) -> None:
+        want = [(slot, x, y) for slot in step.slots for x, y in self.placed.get(slot, [])]
+        if not want:
+            self.log.emit(f"Wait for: no key {', '.join(step.slots)} units placed.", "Warn")
+            return
+        deadline = self._clock() + PLACE_GIVE_UP
+        while want and self._clock() < deadline:
+            for item in list(want):
+                self._check()
+                if self.unit_there(*item):
+                    want.remove(item)
+            if want:
+                if self.ended():
+                    return
+                self.status.emit(f"Waiting for key {', '.join(sorted({s for s, _, _ in want}))} to go down")
+                self._sleep(RETRY_WAIT)
+        self.deselect()
+        if want:
+            self.log.emit(f"Key {', '.join(sorted({s for s, _, _ in want}))} still not down after "
+                          f"{PLACE_GIVE_UP // 60} minutes — going on.", "Warn")
+        else:
+            self.log.emit(f"Key {', '.join(step.slots)} units are down.", "Info")
+
+    def right_unit(self, slot: str, quiet: bool = False) -> bool:
+        """The panel open is a key-`slot` unit: its name is the one learnt for
+        that key, or (not learnt yet) not another key's."""
+        w, h = self.size()
+        lines = self.read()
+        name = ms.panel_name(lines, w, h)
+        # A panel is open when its name or both switches read (live: Batman's "Dark Knight"
+        # panel read its switches badly - "Auto" alone, the second one not at all).
+        if not name and len(self.panel_toggles()) < 2:
+            if not quiet:
+                self._why(slot, "no unit panel opened")
+            return False                                         # no panel: nothing standing there
+        if not name:
+            return not self.names
+        known = self.names.get(slot)
+        if known:
+            if ss.name_score(name, known) >= 0.8:
+                return True
+            if not quiet:
+                self._why(slot, f"the panel says '{name}', not '{known}'")
+            return False
+        if any(ss.name_score(name, other) >= 0.8 for other in self.names.values()):
+            return False
+        self.names[slot] = name
+        return True
+
+    def _why(self, slot: str, reason: str) -> None:
+        """Say once a while why a key's unit wasn't found (so a stuck Auto has a reason in the log)."""
+        told = getattr(self, "_why_told", {})
+        self._why_told = told
+        if self._clock() - told.get(slot, -1e9) > 30:
+            told[slot] = self._clock()
+            self.log.emit(f"Key {slot} unit not found at its spot yet: {reason}.", "Info")
+
+    def switch_auto(self, row: int) -> bool:
+        """Turn the panel's Auto switch on (row 0 = top upgrade, 1 = bottom)."""
+        clicked = False
+        for attempt in range(4):
+            toggles = self.panel_toggles()
+            if len(toggles) < 2:
+                self._sleep(0.4)                     # a banner over it, or still opening
+                continue
+            line, on = toggles[row]
+            if on:
+                return True
+            if clicked and attempt < 3:
+                self._sleep(0.4)                     # the switch slides: read again before clicking again
+                continue
+            self.click(ss.Point(*ms.toggle_point(line)), f"Auto ({'top' if row == 0 else 'bottom'})")
+            clicked = True
+        self.log.emit("Couldn't confirm the Auto switch (the panel's text didn't read).", "Warn")
+        return False
+
+    def panel_toggles(self):
+        w, h = self.size()
+        toggles = ms.panel_toggles(self.read(), w, h)
+        if len(toggles) < 2 or any(on is None for _, on in toggles[:2]):
+            toggles = ms.panel_toggles(self.read(2.0, (0, int(h * 0.2), int(w * 0.3), int(h * 0.6))), w, h)
+        return [self.switch_state(line) if on is None else (line, on) for line, on in toggles]
+
+    def switch_state(self, auto):
+        """Only "Auto" read (live: Goku's "Gi Weights Off" swallowed the switch's "Off"):
+        read the switch itself, right of the word, at 2x."""
+        word = next((wd for wd in auto.words if ms.norm(wd.text) in ("auto", "alto")), auto)
+        box = (word.x + 0.85 * word.w, word.y - 0.7 * word.h, 3.0 * word.w, 2.6 * word.h)
+        for line in self.read(2.0, box):
+            t = ms.norm(line.text)
+            if t.endswith(("off", "of")):
+                return line, False
+            if t.endswith(("on", "one")):
+                return line, True
+        return auto, None
+
+    # --- the end ------------------------------------------------------------------
+    def finish(self, lines) -> None:
+        result = ms.won(lines)
+        if result is None:
+            result = ms.won(self.read(0.8))
+        if result is not None:
+            if result:
+                self.wins += 1
+            else:
+                self.losses += 1
+            self.finished_run.emit(result)
+        word = {True: "Won", False: "Lost", None: "Match over"}[result]
+        self.log.emit(f"{word}. ({self.wins} won, {self.losses} lost this session)",
+                      "Success" if result else "Info")
+        choice = self.settings.end_action
+        buttons = ms.end_buttons(lines)
+        button = buttons.get(choice)
+        if button is None and choice != "Replay":
+            self.log.emit(f"No {choice} button — pressing Replay.", "Warn")
+            choice, button = "Replay", buttons.get("Replay")
+        if button is None:
+            self._sleep(1.5)
+            return
+        self.click(button, choice)
+        deadline = self._clock() + LOBBY_WAIT
+        while self._clock() < deadline:
+            self._sleep(1.5)
+            if ms.screen(self.read()) != "end":
+                return
+        self._fail(f"Still on the end screen {LOBBY_WAIT} s after {choice}.")
+

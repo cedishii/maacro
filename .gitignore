@@ -34,3 +34,5 @@ games/anime_adventures/maps/general/misty_village_day_*.png
 game.json
 .migrated
 old_layout_backup/
+games/anime_crossover/settings.json
+games/anime_crossover/plans/

@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+**Added**
+- **Anime Crossover: modes and stage picking.** Story (7 maps, Stage 1–3 / Infinity, Normal /
+  Hard / Extreme / Nightmare) and Elemental Caverns (10 caverns, difficulty), started with
+  Select or Matchmaking. With the stage window open in the lobby, Start picks the map / cavern,
+  stage and difficulty and presses the button, checking every step on screen: a Story map is
+  found by clicking its card and reading the big title on the right (the card titles don't
+  read); a locked map or difficulty stops it without starting anything. Raid (Double Dungeon) and
+  Rifts (Challenger, Artifact) are listed, waiting for screenshots.
+- **Anime Crossover: playing the match from a plan.** A plan (saved by name, edited on the page)
+  says what to do from the spawn: walk, place units inside an oval (`place 3 x2 at 0.41 0.77 auto
+  top`), Ready, wait until units really stand there (`wait for 1 7`), Auto top / bottom, wait for a
+  wave. Units are placed by watching the screen change (green / red ground, the range), put away
+  with the same key; units queued for coins are fine. Each unit's Auto is switched on the panel
+  that opens as it's placed. After the walk the view is matched with the plan's saved view: the
+  walk is corrected and the spots follow a slightly different camera. At the end: Replay (or Next
+  Level / Back to Lobby); wins and losses (Defeat has no Next Level) are counted. The default plan
+  (Hidden Village) won a full match on its own.
+- **Stops the moment you switch away from Roblox** (on by default): nothing more is pressed and
+  Roblox is never brought back in front.
+
 **Changed (0.3.0: one container per game)**
 - **Anime Adventures and Anime Crossover.** A game bar at the top of the window picks the game;
   each game has its own sidebar and pages. Everything MAACRO did so far is **Anime Adventures**
