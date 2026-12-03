@@ -35,7 +35,49 @@ def already_running() -> bool:
     if hwnd:
         user32.ShowWindow(ctypes.c_void_p(hwnd), 9)          # SW_RESTORE
         user32.SetForegroundWindow(ctypes.c_void_p(hwnd))
-    return True
+        return True
+    # A copy holds the lock but has no window: it froze (live 2026-12-03, twice - MAACRO then
+    # wouldn't open at all). End it and start this one.
+    stuck = stuck_copies()
+    if not stuck:
+        return True                                           # still starting up: leave it
+    for pid in stuck:
+        handle = kernel32.OpenProcess(0x0001, False, pid)     # PROCESS_TERMINATE
+        if handle:
+            kernel32.TerminateProcess(ctypes.c_void_p(handle), 1)
+            kernel32.CloseHandle(ctypes.c_void_p(handle))
+    import time
+    time.sleep(1.0)
+    kernel32.CloseHandle(ctypes.c_void_p(main.mutex))
+    main.mutex = kernel32.CreateMutexW(None, False, "MAACRO.SingleInstance")
+    return ctypes.get_last_error() == 183
+
+
+def stuck_copies(min_age_s: float = 20.0) -> list[int]:
+    """Other MAACRO processes (not this one or the launcher that started it) running for more
+    than min_age_s - only called when no MAACRO window exists."""
+    import os
+    import subprocess
+    me, parent = os.getpid(), os.getppid()
+    script = ("$now = Get-Date; Get-CimInstance Win32_Process -Filter \"Name like 'python%'\" | "
+              "Where-Object { $_.CommandLine -like '*maacro*main.py*' } | "
+              "ForEach-Object { '{0} {1}' -f $_.ProcessId, ($now - $_.CreationDate).TotalSeconds }")
+    try:
+        out = subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True,
+                             text=True, timeout=15, creationflags=0x08000000).stdout   # CREATE_NO_WINDOW
+    except (OSError, subprocess.SubprocessError):
+        return []
+    pids = []
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 2:
+            try:
+                pid, age = int(parts[0]), float(parts[1].replace(",", "."))
+            except ValueError:
+                continue
+            if pid not in (me, parent) and age > min_age_s:
+                pids.append(pid)
+    return pids
 
 
 def log_crashes() -> None:
@@ -95,14 +137,14 @@ def main() -> int:
     from maacro.ui.theme import STYLESHEET
     from maacro.ui.window import MainWindow
     app.setStyleSheet(STYLESHEET)
-    window = MainWindow()
+    window = MainWindow(exit_on_close=True)
     window.show()
     splash.close()
     code = app.exec()
     # End for sure: a thread still running (a bot, a reader) kept the process alive after
     # the window closed (live 2026-12-02), and then MAACRO wouldn't open again (one copy only).
-    import os
-    os._exit(code)
+    from maacro.ui.window import end_process_now
+    end_process_now()               # not os._exit: that can hang in DLL goodbye code
 
 
 def move_old_layout() -> None:

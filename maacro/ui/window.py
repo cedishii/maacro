@@ -38,9 +38,26 @@ def lower_priority() -> None:
         pass
 
 
+def end_process_now() -> None:
+    """End MAACRO at once. os._exit still runs every DLL's goodbye code, and one of them can
+    hang there (live 2026-12-03 13:19: "Closed." logged, then 'Not Responding' until Windows
+    killed it). TerminateProcess skips all that; everything worth keeping is written by now."""
+    import os
+    try:
+        import ctypes
+        kernel32 = ctypes.WinDLL("kernel32")
+        kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+        kernel32.TerminateProcess.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        kernel32.TerminateProcess(kernel32.GetCurrentProcess(), 0)
+    except (OSError, AttributeError):
+        pass
+    os._exit(0)
+
+
 class MainWindow(QMainWindow):
-    def __init__(self, game: str | None = None, remember: bool = True):
+    def __init__(self, game: str | None = None, remember: bool = True, exit_on_close: bool = False):
         super().__init__()
+        self._exit_on_close = exit_on_close           # the real app (main.py): end the process for sure
         self.setWindowTitle(f"MAACRO v{__version__}")      # main.py finds the open copy by it
         self._wheel_guard = WheelGuard(self)                 # the wheel scrolls pages, never changes boxes
         QApplication.instance().installEventFilter(self._wheel_guard)
@@ -195,14 +212,40 @@ class MainWindow(QMainWindow):
         # If closing hangs, end anyway (live 2026-12-03: a copy hung while closing, stayed in the
         # background and MAACRO wouldn't open again - only one copy may run).
         import os
-        import threading
-        watchdog = threading.Timer(6.0, lambda: os._exit(0))
-        watchdog.daemon = True
-        watchdog.start()
+        import subprocess
+        # A separate tiny process ends MAACRO 8 s from now if closing hasn't finished: a Python
+        # timer can't run when the closing code is stuck (live 2026-12-03: a copy froze while
+        # closing even with one), and the frozen copy then kept MAACRO from opening.
+        if self._exit_on_close:
+            try:
+                # ping waits (timeout doesn't without a console: it ended at once - tested 2026-12-03)
+                subprocess.Popen(["cmd", "/c",
+                                  f"ping -n 9 127.0.0.1 >nul & taskkill /F /PID {os.getpid()} >nul 2>&1"],
+                                 creationflags=0x08000000)               # CREATE_NO_WINDOW
+            except OSError:
+                pass
+        self._log_closing("Closing MAACRO…")
         if getattr(self, "tray", None) is not None:
             self.tray.hide()
-        for view in self.views.values():
+        for key, view in self.views.items():
             shutdown = getattr(view, "shutdown", None)
             if shutdown is not None:
+                self._log_closing(f"Stopping {BY_KEY[key].name}…")
                 shutdown()
+        self._log_closing("Closed.")
         super().closeEvent(event)
+        if self._exit_on_close:
+            self.hide()
+            end_process_now()
+
+    def _log_closing(self, text: str) -> None:
+        """Closing steps go to the open game's log (to see where it hangs, if it ever does)."""
+        from datetime import datetime
+        try:
+            folder = self.game.logs
+            folder.mkdir(parents=True, exist_ok=True)
+            now = datetime.now()
+            with open(folder / f"{now:%Y-%m-%d}.log", "a", encoding="utf-8") as file:
+                file.write(f"{now:%H:%M:%S} [Info] {text}\n")
+        except OSError:
+            pass
