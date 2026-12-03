@@ -123,8 +123,14 @@ def panel_name(lines: list[OcrLine], width: int, height: int) -> str:
     line above the first Auto switch, right of the picture."""
     toggles = panel_toggles(lines, width, height)
     sells = [line for line in lines if norm(line.text).startswith(("sell", "seu")) and line.x < width * 0.15]
-    if toggles:
-        top = toggles[0][0].y
+    # The top of the upgrade area: a switch, or "Upgrade Path Locked" / "MAXED OUT" where a path
+    # has no switch any more (live: Bulma's top path locks once her bottom one is on Auto).
+    marks = [line.y for line, _ in toggles] + [
+        line.y for line in lines
+        if line.x < width * 0.3 and height * 0.2 < line.y < height * 0.8
+        and any(word in norm(line.text) for word in ("locked", "maxed", "upgrade"))]
+    if marks:
+        top = min(marks)
     elif sells:                                     # no switch read: the name sits ~0.26 h above Sell
         top = sells[0].y - height * 0.17
     else:

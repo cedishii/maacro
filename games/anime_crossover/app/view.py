@@ -83,7 +83,7 @@ class AnimeCrossoverView(QWidget):
         right.addWidget(self._log_panel(), 2)
         columns.addLayout(right, 3)
         from .placement_page import PlacementPage
-        self.placement = PlacementPage(lambda: self.plan_box.currentText(), plans_dir,
+        self.placement = PlacementPage(self.plan_name, plans_dir,
                                        capture=self._capture_roblox, log=self.log)
         self.placement.saved.connect(self._placement_saved)
         self.pages = QStackedWidget()
@@ -233,13 +233,15 @@ class AnimeCrossoverView(QWidget):
     def _plan_panel(self) -> QFrame:
         frame, layout = panel("Match plan")
         top = QHBoxLayout()
-        self.plan_box = QComboBox()
-        self.plan_box.currentTextChanged.connect(self._plan_picked)
-        top.addWidget(self.plan_box, 1)
+        self.plan_label = QLabel("", objectName="PanelTitle")
+        self.plan_label.setToolTip("Each mode / map / act has its own plan, walk, pins and screenshot - "
+                                   "pick it under Mode on the left.")
+        top.addWidget(self.plan_label, 1)
         self.plan_buttons = []
-        for text, slot, tip in (("Save", self.save_plan, "Save the plan under its name."),
-                                ("Save as…", self.save_plan_as, "Save a copy under a new name."),
-                                ("Delete", self.delete_plan, "Delete this plan."),
+        for text, slot, tip in (("Save", self.save_plan, "Save this act's plan."),
+                                ("Copy from…", self.copy_plan_from,
+                                 "Start this act from another act's plan (its walk, pins and screenshot)."),
+                                ("Clear", self.delete_plan, "Delete this act's plan, pins and screenshot."),
                                 ("Record walk", self.record_walk,
                                  "Walk from the spawn once in Roblox; the plan's walk line is replaced."),
                                 ("Save view", self.save_view,
@@ -258,19 +260,31 @@ class AnimeCrossoverView(QWidget):
         self.plan_note = QLabel("", objectName="Muted")
         self.plan_note.setWordWrap(True)
         layout.addWidget(self.plan_note)
-        self._fill_plans(self.settings.plan)
+        plans.ensure_default(self._plans_dir)
+        self._loaded_plan = ""
+        self._plan_picked(self.plan_name())
         return frame
 
-    # --- plans ------------------------------------------------------------------
-    def _fill_plans(self, current: str) -> None:
-        names = plans.plan_names(self._plans_dir)
-        self.plan_box.blockSignals(True)
-        self.plan_box.clear()
-        self.plan_box.addItems(names)
-        if current in names:
-            self.plan_box.setCurrentText(current)
-        self.plan_box.blockSignals(False)
-        self._plan_picked(self.plan_box.currentText())
+    # --- plans: one per mode / map / act -------------------------------------------
+    def plan_name(self) -> str:
+        return plans.container(self.settings)
+
+    def _follow_container(self, previous: str) -> None:
+        """Mode / map / act changed: show that act's own plan (keeping unsaved edits only if asked)."""
+        name = self.plan_name()
+        if name == previous:
+            return
+        if self.plan_text.toPlainText() != self._loaded_plan:
+            answer = QMessageBox.question(self, "Unsaved plan",
+                                          f"Save the changes to {plans.container_label(previous)} first?")
+            if answer == QMessageBox.StandardButton.Yes:
+                try:
+                    plans.save_plan(previous, self.plan_text.toPlainText(), self._plans_dir)
+                except ValueError as error:
+                    self.log(f"Not saved — {error}", "Warn")
+        self._plan_picked(name)
+        if self.pages.currentIndex() == 1:
+            self.placement.reload()
 
     @staticmethod
     def _capture_roblox():
@@ -280,18 +294,18 @@ class AnimeCrossoverView(QWidget):
 
     def _placement_saved(self, name: str) -> None:
         """The Placement page wrote the plan: show it on Main."""
-        if self.plan_box.currentText() == name:
+        if self.plan_name() == name:
             self._plan_picked(name)
         self.plan_note.setText("Updated from the Placement page.")
 
     def _plan_picked(self, name: str) -> None:
-        if not name:
-            return
-        self.plan_text.setPlainText(plans.load_plan(name, self._plans_dir))
-        self.plan_note.setText("")
-        if self.settings.plan != name:
-            self.settings.plan = name
-            self._save_settings()
+        text = plans.load_plan(name, self._plans_dir)
+        self.plan_text.setPlainText(text)
+        self._loaded_plan = self.plan_text.toPlainText()
+        self.plan_label.setText(f"Plan for: {plans.container_label(name)}")
+        exists = (plans.plan_dir(name, self._plans_dir) / plans.PLAN_FILE).exists()
+        self.plan_note.setText("" if exists else "No plan for this act yet — pin units on the Placement "
+                               "page, or Copy from another act.")
 
     def _plan_ok(self) -> bool:
         try:
@@ -303,35 +317,41 @@ class AnimeCrossoverView(QWidget):
         return True
 
     def save_plan(self) -> None:
-        name = self.plan_box.currentText() or plans.DEFAULT_PLAN_NAME
+        name = self.plan_name()
         if self._plan_ok():
             plans.save_plan(name, self.plan_text.toPlainText(), self._plans_dir)
-            self.plan_note.setText(f"Saved '{name}'.")
+            self._loaded_plan = self.plan_text.toPlainText()
+            self.plan_note.setText(f"Saved {plans.container_label(name)}.")
 
-    def save_plan_as(self) -> None:
-        name, ok = QInputDialog.getText(self, "Save plan as", "Name:")
-        if not ok or not name.strip() or not self._plan_ok():
+    def copy_plan_from(self) -> None:
+        name = self.plan_name()
+        others = [n for n in plans.plan_names(self._plans_dir) if n != name]
+        if not others:
+            self.plan_note.setText("No other act has a plan yet.")
             return
-        try:
-            name = plans.save_plan(name, self.plan_text.toPlainText(), self._plans_dir)
-        except ValueError as error:
-            self.plan_note.setText(str(error))
+        labels = [plans.container_label(n) for n in others]
+        label, ok = QInputDialog.getItem(self, "Copy from", f"Start {plans.container_label(name)} from:",
+                                         labels, 0, False)
+        if not ok:
             return
-        self.settings.plan = name
-        self._save_settings()
-        self._fill_plans(name)
-        self.plan_note.setText(f"Saved '{name}'.")
+        source = others[labels.index(label)]
+        if (plans.plan_dir(name, self._plans_dir) / plans.PLAN_FILE).exists():
+            answer = QMessageBox.question(self, "Copy from", f"Replace {plans.container_label(name)}'s plan, "
+                                          "pins and screenshot?")
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        plans.copy_plan(source, name, self._plans_dir)
+        self._plan_picked(name)
+        self.plan_note.setText(f"Copied from {label}. Retake the screenshot if this act looks different.")
 
     def delete_plan(self) -> None:
-        name = self.plan_box.currentText()
-        if not name or len(plans.plan_names(self._plans_dir)) <= 1:
-            self.plan_note.setText("The last plan can't be deleted.")
-            return
-        answer = QMessageBox.question(self, "Delete plan", f"Delete the plan '{name}'?")
+        name = self.plan_name()
+        answer = QMessageBox.question(self, "Clear plan", f"Delete {plans.container_label(name)}'s plan, pins "
+                                      "and screenshot?")
         if answer != QMessageBox.StandardButton.Yes:
             return
         plans.delete_plan(name, self._plans_dir)
-        self._fill_plans("")
+        self._plan_picked(name)
 
     def save_view(self) -> None:
         from .shared import capture_window, find_roblox_window
@@ -341,7 +361,7 @@ class AnimeCrossoverView(QWidget):
             self.plan_note.setText("Roblox isn't open (or is minimised).")
             return
         import cv2
-        path = plans.reference_path(self.plan_box.currentText() or plans.DEFAULT_PLAN_NAME, self._plans_dir)
+        path = plans.reference_path(self.plan_name(), self._plans_dir)
         path.parent.mkdir(parents=True, exist_ok=True)
         cv2.imwrite(str(path), frame[:, :, :3])
         self.plan_note.setText("Saved this view for the plan.")
@@ -384,6 +404,7 @@ class AnimeCrossoverView(QWidget):
 
     # --- settings -----------------------------------------------------------------
     def _changed(self, *_args) -> None:
+        previous = self.plan_name() if hasattr(self, "_loaded_plan") else None
         s = self.settings
         s.mode = self.mode_box.currentData()
         s.story_map, s.story_stage = self.story_map.currentText(), self.story_stage.currentText()
@@ -393,6 +414,8 @@ class AnimeCrossoverView(QWidget):
         s.end_action = self.end_action.currentText()
         self._save_settings()
         self._show_mode()
+        if previous is not None:
+            self._follow_container(previous)
 
     def _save_settings(self) -> None:
         try:
@@ -427,7 +450,7 @@ class AnimeCrossoverView(QWidget):
             return
         from .runner import MatchRunner
         self.picker = MatchRunner(CrossoverSettings(**vars(self.settings)), self.plan_text.toPlainText(), self,
-                                  reference=plans.reference_path(self.settings.plan, self._plans_dir))
+                                  reference=plans.reference_path(self.plan_name(), self._plans_dir))
         self.picker.finished_run.connect(self._count)
         self.picker.log.connect(self.log)
         self.picker.status.connect(lambda text: self.status_label.setText(text or "Not running"))
@@ -444,9 +467,9 @@ class AnimeCrossoverView(QWidget):
     def _summary(self) -> str:
         s = self.settings
         if s.mode == "story":
-            return f"{s.story_map}, {s.story_stage}, {s.difficulty}, {s.join}, plan '{s.plan}', then {s.end_action}"
+            return f"{s.story_map}, {s.story_stage}, {s.difficulty}, {s.join}, its own plan, then {s.end_action}"
         if s.mode == "caverns":
-            return f"{s.cavern}, {s.cavern_difficulty}, {s.join}, plan '{s.plan}', then {s.end_action}"
+            return f"{s.cavern}, {s.cavern_difficulty}, {s.join}, its own plan, then {s.end_action}"
         return ""
 
     def _count(self, won: bool) -> None:
@@ -459,7 +482,7 @@ class AnimeCrossoverView(QWidget):
     def _set_running(self, running: bool) -> None:
         self.start_button.setEnabled(not running and BY_KEY[self.settings.mode].ready)
         self.stop_button.setEnabled(running)
-        for box in (self.mode_box, self.join, self.end_action, self.plan_box, *self.plan_buttons,
+        for box in (self.mode_box, self.join, self.end_action, *self.plan_buttons,
                     *self._all_choice_boxes()):
             box.setEnabled(not running)
         self.plan_text.setReadOnly(running)

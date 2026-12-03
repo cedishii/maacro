@@ -192,6 +192,13 @@ class MainWindow(QMainWindow):
     # --- closing -------------------------------------------------------------
     def closeEvent(self, event) -> None:
         self._closing = True
+        # If closing hangs, end anyway (live 2026-12-03: a copy hung while closing, stayed in the
+        # background and MAACRO wouldn't open again - only one copy may run).
+        import os
+        import threading
+        watchdog = threading.Timer(6.0, lambda: os._exit(0))
+        watchdog.daemon = True
+        watchdog.start()
         if getattr(self, "tray", None) is not None:
             self.tray.hide()
         for view in self.views.values():

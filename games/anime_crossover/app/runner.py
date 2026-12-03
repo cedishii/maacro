@@ -27,12 +27,29 @@ RETRY_WAIT = 3.0             # s before trying a unit again
 HOLDING = 0.015              # screen change after the key: holding a unit (4-50 % seen, 0.2 % idle)
 PARK = (0.75, 0.13)          # where the mouse rests while comparing pictures (trees, no buttons)
 AUTO_WAIT = 4 * 60           # s to wait for queued units before switching their Auto
+MAX_WAIT = 15 * 60           # s to wait for "wait maxed" before switching the others on anyway
 PLAYER = (0.499, 0.52)       # where the camera keeps your character (fraction of the window)
 WALK_CLOSE = 0.012           # walk correction: close enough (fraction of the window)
 WALK_SPEED = (0.09, 0.17)    # measured: window fractions a second for A/D and W/S (zoomed out)
 WALK_STEPS = 8               # correction steps at most
 END_WAIT = 30 * 60           # s in a match before giving up waiting for the end
 LOBBY_WAIT = 90              # s after Back to Lobby / Next Level for something known
+
+
+def switch_word(text: str) -> bool | None:
+    """On / Off from a switch's text, whatever is stuck around it ("Auto On O", "O off", "Auto Off")."""
+    for token in text.replace("'", " ").split():
+        t = ms.norm(token)
+        if t in ("off", "of", "oft", "0ff"):
+            return False
+        if t in ("on", "one", "0n"):
+            return True
+    t = ms.norm(text)
+    if t.endswith(("off", "of")):
+        return False
+    if t.endswith(("on", "one")):
+        return True
+    return None
 
 
 class MatchRunner(StagePicker):
@@ -143,6 +160,10 @@ class MatchRunner(StagePicker):
         self._sleep(0.3)
 
     def unit_there(self, slot: str, x: float, y: float, quiet: bool = False) -> bool:
+        self._own = (slot, round(x, 4), round(y, 4)) in getattr(self, "own_spots", set())
+        return self._unit_there(slot, x, y, quiet)
+
+    def _unit_there(self, slot: str, x: float, y: float, quiet: bool = False) -> bool:
         """Click the spot (after closing any panel): is a key-`slot` unit standing there?
         The spot is where its feet are; small units (Batman) are also tried a little higher."""
         px, py = self.spot(x, y)
@@ -237,6 +258,8 @@ class MatchRunner(StagePicker):
         self.placed = {}
         self.names = {}
         self.pending_auto = []
+        self.own_spots = set()                     # (key, x, y) MAACRO itself placed this match
+        self.aliases = {}                          # key → other names its units showed (upgrades)
         self.ready_wanted = False
         self.view = None
         self.resuming = resume
@@ -397,6 +420,37 @@ class MatchRunner(StagePicker):
                 return
             self._sleep(1.5)
 
+    def do_waitmax(self, step: Step) -> None:
+        """Wait until the key's unit shows MAXED on its panel (live: Bulma's bottom path ends
+        with "MAXED OUT"); placed units keep fighting, only the next Auto steps wait."""
+        spots = self.placed.get(step.slot, [])
+        if not spots:
+            self.log.emit(f"Wait maxed: no key-{step.slot} unit placed — going on.", "Warn")
+            return
+        self.log.emit(f"Waiting until key {step.slot} is maxed before switching the others to Auto.", "Info")
+        deadline = self._clock() + MAX_WAIT
+        while self._clock() < deadline:
+            if self.ended():
+                return
+            self.settle_autos()
+            if self.unit_there(step.slot, *spots[0], quiet=True) and self.panel_says_maxed():
+                self.deselect()
+                self.log.emit(f"Key {step.slot} is maxed — switching the others to Auto.", "Info")
+                return
+            self.deselect()
+            self.status.emit(f"Waiting until key {step.slot} is maxed")
+            self._sleep(6)
+        self.log.emit(f"Key {step.slot} didn't show MAXED in {MAX_WAIT // 60} minutes — switching the others "
+                      "to Auto anyway.", "Warn")
+
+    def panel_says_maxed(self) -> bool:
+        w, h = self.size()
+        for scale in (1.0, 0.8):
+            for line in self.read(scale):
+                if line.x < w * 0.3 and "maxed" in ms.norm(line.text):
+                    return True
+        return False
+
     def do_units(self, step: Step) -> None:
         pass                                          # read at the start of the match
 
@@ -482,11 +536,11 @@ class MatchRunner(StagePicker):
             self._check()
             if not self.unit_there(slot, x, y):
                 continue
-            self.pending_auto.remove(item)
             if self.switch_auto(0 if path == "top" else 1):
+                self.pending_auto.remove(item)
                 self.log.emit(f"Auto {path} on for key {slot} at {x:.3f} {y:.3f}.", "Info")
             else:
-                self.log.emit(f"Auto {path} for key {slot}: the switch didn't confirm.", "Warn")
+                self.log.emit(f"Auto {path} for key {slot}: the switch didn't confirm — trying again.", "Warn")
         self.deselect()
         late = [item for item in self.pending_auto if self._clock() - item[4] > 20]
         if late and self._clock() - getattr(self, "_late_told", -1e9) > 30:
@@ -537,6 +591,7 @@ class MatchRunner(StagePicker):
                 if ms.change(base, after) < ms.change(held, after):
                     taken.append((x, y))
                     self.last_queued = was_queued
+                    self.own_spots.add((step.slot, round(x, 4), round(y, 4)))
                     if was_queued:
                         self.log.emit(f"Queued {label} at {x:.3f} {y:.3f} (not enough coins yet — the game "
                                       "places it when there's money).", "Info")
@@ -649,7 +704,16 @@ class MatchRunner(StagePicker):
                 self._why(slot, f"key {slot} has no name in the plan's 'units' line")
             return False                               # the plan names its units: never guess
         if known:
-            if ss.name_score(name, known) >= 0.8:
+            if ss.name_score(name, known) >= 0.8 or any(ss.name_score(name, a) >= 0.8
+                                                        for a in getattr(self, "aliases", {}).get(slot, [])):
+                return True
+            others = [n for k, n in self.names.items() if k != slot]
+            if getattr(self, "_own", False) and not any(ss.name_score(name, n) >= 0.8 for n in others):
+                # MAACRO put this unit on this very spot and the name is no other key's: it was
+                # renamed by an upgrade (live: Batman "Dark Knight" became "Dark Invader").
+                self.aliases.setdefault(slot, []).append(name)
+                self.log.emit(f"Key {slot}'s panel now says '{name}' (was '{known}') — same unit, renamed by "
+                              "an upgrade.", "Info")
                 return True
             if not quiet:
                 self._why(slot, f"the panel says '{name}', not '{known}'")
@@ -668,23 +732,57 @@ class MatchRunner(StagePicker):
             self.log.emit(f"Key {slot} unit not found at its spot yet: {reason}.", "Info")
 
     def switch_auto(self, row: int) -> bool:
-        """Turn the panel's Auto switch on (row 0 = top upgrade, 1 = bottom)."""
-        clicked = False
-        for attempt in range(4):
+        """Turn the panel's Auto switch on (row 0 = top upgrade, 1 = bottom).
+
+        A switch is clicked only when a close read of it says Off, and once per call: live
+        2026-12-03 08:18 a second "to be sure" click after an unconfirmed first one switched
+        Bulma's Auto back off, every retry, for three minutes - and the match was lost."""
+        target = None
+        for _ in range(3):
             toggles = self.panel_toggles()
-            if len(toggles) < 2:
-                self._sleep(0.4)                     # a banner over it, or still opening
-                continue
-            line, on = toggles[row]
-            if on:
+            if len(toggles) >= 2:
+                target = toggles[row][0]
+            elif len(toggles) == 1:
+                target = toggles[0][0]               # the other path is locked (it shows no switch)
+            if target is not None:
+                break
+            self._sleep(0.4)                         # a banner over it, or still opening
+        if target is None:
+            self.log.emit("The unit's Auto switch didn't read — not clicked, trying again later.", "Warn")
+            return False
+        state = self.read_switch(target)
+        if state is True:
+            return True
+        if state is None:
+            self.log.emit("The Auto switch didn't read clearly — not clicked, trying again later.", "Warn")
+            return False
+        label = f"Auto ({'top' if row == 0 else 'bottom'})"
+        self.click(ss.Point(*ms.toggle_point(target)), label)
+        for _ in range(4):                           # the switch slides: give it a moment
+            self._sleep(0.4)
+            if self.read_switch(target) is True:
                 return True
-            if clicked and attempt < 3:
-                self._sleep(0.4)                     # the switch slides: read again before clicking again
-                continue
-            self.click(ss.Point(*ms.toggle_point(line)), f"Auto ({'top' if row == 0 else 'bottom'})")
-            clicked = True
-        self.log.emit("Couldn't confirm the Auto switch (the panel's text didn't read).", "Warn")
+        self.log.emit(f"Clicked {label} but couldn't see it On — not clicking again now; it's read fresh "
+                      "on the next try.", "Warn")
         return False
+
+    def read_switch(self, line) -> bool | None:
+        """On / Off of one switch, read up close at 2x (None = unreadable)."""
+        word = next((wd for wd in line.words if ms.norm(wd.text) in ("auto", "alto")), None)
+        boxes = []
+        if word is not None:
+            # the whole switch ("Auto On O": the knob reads as an O), then just right of "Auto"
+            boxes.append((word.x - 4, word.y - 0.6 * word.h, 4.2 * word.w, 2.2 * word.h))
+            boxes.append((word.x + 0.85 * word.w, word.y - 0.7 * word.h, 3.0 * word.w, 2.6 * word.h))
+        else:                                        # only "Off" / "On" read: around it
+            boxes.append((line.x - 0.6 * line.w, line.y - 0.7 * line.h, 2.4 * line.w, 2.6 * line.h))
+        for box in boxes:
+            for scale in (3.0, 2.0):
+                for read in self.read(scale, box):
+                    state = switch_word(read.text)
+                    if state is not None:
+                        return state
+        return None
 
     def panel_toggles(self):
         w, h = self.size()

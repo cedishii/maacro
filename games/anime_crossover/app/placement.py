@@ -24,6 +24,9 @@ KEY_COLOURS = {          # distinct on the game's greens and browns
     "5": "#1ad9ff", "6": "#4d6bff", "7": "#ff3bd5",
 }
 SPOT_R = (0.008, 0.012)  # how far from the pin a unit may go (the player pin-points it)
+# A new pin's Auto: every unit upgrades unless told otherwise (live 2026-12-03 a layout saved with
+# "no auto" everywhere lost: nothing upgraded). Changing a unit's Auto makes it that key's default.
+DEFAULT_AUTO = {"1": "top", "2": "top", "3": "top", "4": "bot", "5": "top", "6": "top", "7": "bot"}
 
 
 @dataclass
@@ -46,6 +49,8 @@ class Item:
 @dataclass
 class Layout:
     items: list[Item] = field(default_factory=lambda: [Item("ready")])
+    key_auto: dict = field(default_factory=lambda: dict(DEFAULT_AUTO))
+    max_first: str = "7"          # other units' Auto waits until this key's unit is maxed ("" = off)
 
     # --- editing -----------------------------------------------------------------
     def units(self) -> list[Item]:
@@ -53,7 +58,7 @@ class Layout:
 
     def add_unit(self, key: str, x: float, y: float) -> Item:
         """A new unit: before the start goes before Ready, otherwise at the end."""
-        unit = Item("unit", key, round(x, 4), round(y, 4))
+        unit = Item("unit", key, round(x, 4), round(y, 4), auto=self.key_auto.get(key, "top"))
         ready = self.ready_index()
         self.items.insert(ready if ready is not None else len(self.items), unit)
         return unit
@@ -81,7 +86,18 @@ class Layout:
             if item.kind == "unit" and item.wave > 0:
                 out.append(f"{item.label(self.items)} is set for wave {item.wave} but sits before Ready "
                            "(waves only come after the start) - it's played after Ready.")
+        none = self.without_auto()
+        if none:
+            out.append("No Auto (won't upgrade): " + ", ".join(u.label(self.items) for u in none) + ".")
         return out
+
+    def without_auto(self) -> list[Item]:
+        return [u for u in self.units() if not u.auto]
+
+    def give_auto(self) -> None:
+        """Units without Auto get their key's default."""
+        for unit in self.without_auto():
+            unit.auto = self.key_auto.get(unit.key, "top")
 
     # --- the plan ------------------------------------------------------------------
     def plan_lines(self) -> list[str]:
@@ -93,8 +109,15 @@ class Layout:
         lines: list[str] = []
         pending: list[tuple[int, str]] = []                  # (wave, "auto ...") switched on later
 
+        gate = self.max_first if any(u.key == self.max_first for u in self.units()) else ""
+        held: list[tuple[int, str]] = []                     # Auto lines waiting for the gate unit's max
+
         def place(unit: Item) -> None:
             spot = f"at {unit.x:.4f} {unit.y:.4f} r {SPOT_R[0]} {SPOT_R[1]}"
+            if gate and unit.key != gate and unit.auto:
+                lines.append(f"place {unit.key} {spot}   # {unit.label(self.items)} (Auto once key {gate} is maxed)")
+                held.append((unit.auto_wave, f"auto {unit.key} {unit.auto} at {unit.x:.4f} {unit.y:.4f}"))
+                return
             if unit.auto and unit.auto_wave <= unit.wave:
                 lines.append(f"place {unit.key} {spot} auto {unit.auto}   # {unit.label(self.items)}")
             else:
@@ -127,6 +150,13 @@ class Layout:
                 current = unit.wave
             place(unit)
         flush(10 ** 6)
+        if held:
+            lines.append(f"wait maxed {gate}")
+            for wave, line in sorted(held, key=lambda p: p[0]):
+                if wave > current:
+                    lines.append(f"wave {wave}")
+                    current = wave
+                lines.append(line)
         return lines
 
     def plan_text(self, header: str) -> str:
@@ -138,7 +168,8 @@ class Layout:
     # --- files -----------------------------------------------------------------------
     def save(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"items": [asdict(i) for i in self.items]}, indent=2), encoding="utf-8")
+        path.write_text(json.dumps({"items": [asdict(i) for i in self.items], "key_auto": self.key_auto,
+                                    "max_first": self.max_first}, indent=2), encoding="utf-8")
 
     @classmethod
     def load(cls, path: Path) -> "Layout":
@@ -148,14 +179,17 @@ class Layout:
                      for raw in data.get("items", [])]
         except (OSError, ValueError, TypeError):
             return cls()
-        layout = cls(items or [Item("ready")])
+        key_auto = dict(DEFAULT_AUTO)
+        key_auto.update({k: v for k, v in (data.get("key_auto") or {}).items() if v in ("", "top", "bot")})
+        max_first = data.get("max_first", "7")
+        layout = cls(items or [Item("ready")], key_auto, max_first if max_first in ("", *KEYS) else "7")
         if layout.ready_index() is None:
             layout.items.append(Item("ready"))
         return layout
 
 
 def layout_path(name: str, folder: Path | None = None) -> Path:
-    return (folder or PLANS_DIR) / f"{_safe(name)}.layout.json"
+    return (folder or PLANS_DIR) / _safe(name) / "layout.json"
 
 
 def plan_header(plan_text: str) -> str:

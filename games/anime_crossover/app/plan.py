@@ -14,6 +14,8 @@
     auto 3 top at 0.41 0.77    only the key-3 unit at that spot (waits for it if it's still queued)
     units 1 Modoro, 7 Boulmi   the unit on each hotbar key, by the name on its panel: a unit
                                only counts as that key's when its panel shows this name
+    wait maxed 7               wait until the key-7 unit's panel says MAXED (its upgrades are done);
+                               the Auto steps after it switch the other units on only then
     wait for 1 7               wait until the key-1 and key-7 units placed so far are really
                                standing there (not only queued for coins); then the rest can be
                                pre-placed ("phantom": the game places them itself when there's money)
@@ -21,7 +23,8 @@
     wait 2                     wait 2 seconds
     key o                      press a key
 
-Lines starting with # are notes. Plans are saved in games/anime_crossover/plans/<name>.txt.
+Lines starting with # are notes. Each mode / map / act has its own plan: games/anime_crossover/
+plans/story/<map>/<act>/plan.txt (caverns/<cavern>/..., raid/<map>/..., rifts/<rift>/...).
 """
 from __future__ import annotations
 
@@ -35,7 +38,7 @@ PLANS_DIR = Path(__file__).resolve().parents[1] / "plans"
 DEFAULT_RADIUS = (0.025, 0.04)
 SLOTS = tuple("1234567890")
 
-DEFAULT_PLAN_NAME = "Hidden Village"
+DEFAULT_PLAN_NAME = "story/Hidden Village/Stage 1"
 # From the player's screenshots (2026-12-02), camera zoomed out before starting:
 # spawn → left, then forward to the crossroads in front of the gate.
 DEFAULT_PLAN = """\
@@ -86,6 +89,8 @@ class Step:
                     + (f", auto {self.path}" if self.path else ""))
         if self.kind == "auto":
             return f"auto {self.path} for key {self.slot}"
+        if self.kind == "waitmax":
+            return f"wait until key {self.slot} is maxed"
         if self.kind == "waitfor":
             return f"wait until key {', '.join(self.slots)} units are down"
         return self.text
@@ -161,6 +166,11 @@ def _parse_line(low: str, number: int) -> Step:
                 raise ValueError("should look like 'units 1 Modoro, 3 Ca-Carrot, 7 Boulmi'")
             pairs.append((m.group(1), m.group(2).strip()))
         return Step("units", number, low, slots=tuple(pairs))
+    if word == "wait" and rest.startswith("maxed"):
+        key = rest[5:].strip()
+        if key not in SLOTS:
+            raise ValueError("should look like 'wait maxed 7' (a hotbar key)")
+        return Step("waitmax", number, low, slot=key)
     if word == "wait" and rest.startswith("for"):
         keys = tuple(re.split(r"[\s,]+", rest[3:].strip())) if rest[3:].strip() else ()
         if not keys or any(k not in SLOTS for k in keys):
@@ -201,53 +211,114 @@ def spot_candidates(step: Step, taken: list[tuple[float, float]], spacing: float
     return out
 
 
-# --- saved plans ----------------------------------------------------------------
+# --- saved plans: one container (folder) per mode / map / act -----------------------
+# plans/story/Hidden Village/Stage 1/{plan.txt, view.png, layout.json}, plans/caverns/Fire Cavern/...
+# Nothing is shared between containers: one act's walk, pins and screenshot can't leak into another.
+PLAN_FILE, VIEW_FILE, LAYOUT_FILE = "plan.txt", "view.png", "layout.json"
+
+TEMPLATE = """\
+# A new plan for this act. Pin units on the Placement page (it writes the steps), or write them here.
+# units 1 Modoro, 7 Boulmi         (the names on the units' panels, per hotbar key)
+# walk a 1, w 2                    (from the spawn; "Record walk" writes it)
+"""
+
+
+def container(settings) -> str:
+    """The container of what's picked on the Main page: mode / map / act."""
+    mode = getattr(settings, "mode", "story")
+    if mode == "story":
+        return f"story/{settings.story_map}/{settings.story_stage}"
+    if mode == "caverns":
+        return f"caverns/{settings.cavern}"
+    if mode == "raid":
+        return f"raid/{settings.raid_map}"
+    return f"rifts/{settings.rift}"
+
+
+def container_label(name: str) -> str:
+    return " › ".join(part.title() if i == 0 else part for i, part in enumerate(name.split("/")))
+
+
 def _safe(name: str) -> str:
-    cleaned = re.sub(r"[^\w\- ]+", "", name).strip()
-    if not cleaned:
+    """A container name, made safe for folders ("story/Hidden Village/Stage 1")."""
+    parts = [re.sub(r"[^\w\- ]+", "", part).strip() for part in str(name).replace("\\", "/").split("/")]
+    parts = [p for p in parts if p]
+    if not parts:
         raise ValueError("a plan needs a name")
-    return cleaned
+    return "/".join(parts)
+
+
+def plan_dir(name: str, folder: Path | None = None) -> Path:
+    return (folder or PLANS_DIR) / _safe(name)
 
 
 def plan_names(folder: Path | None = None) -> list[str]:
+    """Every container that has a plan."""
     folder = folder or PLANS_DIR
     ensure_default(folder)
-    return sorted((p.stem for p in folder.glob("*.txt")), key=str.lower)
+    return sorted((p.parent.relative_to(folder).as_posix() for p in folder.rglob(PLAN_FILE)), key=str.lower)
 
 
 def ensure_default(folder: Path | None = None) -> None:
+    """Move the old flat files (one plan for everything) into their container, and write the
+    Hidden Village Stage 1 plan the first time."""
     folder = folder or PLANS_DIR
     try:
         folder.mkdir(parents=True, exist_ok=True)
-        if not any(folder.glob("*.txt")):
-            (folder / f"{DEFAULT_PLAN_NAME}.txt").write_text(DEFAULT_PLAN, encoding="utf-8")
+        for old in list(folder.glob("*.txt")):
+            name = old.stem
+            target = plan_dir(DEFAULT_PLAN_NAME if name == "Hidden Village" else f"story/{name}/Stage 1", folder)
+            if (target / PLAN_FILE).exists():
+                continue
+            target.mkdir(parents=True, exist_ok=True)
+            old.replace(target / PLAN_FILE)
+            for suffix, new in ((".png", VIEW_FILE), (".layout.json", LAYOUT_FILE)):
+                extra = folder / f"{name}{suffix}"
+                if extra.exists():
+                    extra.replace(target / new)
+        if not any(folder.rglob(PLAN_FILE)):
+            target = plan_dir(DEFAULT_PLAN_NAME, folder)
+            target.mkdir(parents=True, exist_ok=True)
+            (target / PLAN_FILE).write_text(DEFAULT_PLAN, encoding="utf-8")
     except OSError:
         pass
 
 
 def load_plan(name: str, folder: Path | None = None) -> str:
-    folder = folder or PLANS_DIR
     try:
-        return (folder / f"{_safe(name)}.txt").read_text(encoding="utf-8")
+        return (plan_dir(name, folder) / PLAN_FILE).read_text(encoding="utf-8")
     except (OSError, ValueError):
-        return DEFAULT_PLAN if name == DEFAULT_PLAN_NAME else ""
+        return DEFAULT_PLAN if name == DEFAULT_PLAN_NAME else TEMPLATE
 
 
 def save_plan(name: str, text: str, folder: Path | None = None) -> str:
     """Save (after checking it parses). Returns the name used. Raises ValueError."""
     parse_plan(text)
     name = _safe(name)
-    folder = folder or PLANS_DIR
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / f"{name}.txt").write_text(text, encoding="utf-8")
+    target = plan_dir(name, folder)
+    target.mkdir(parents=True, exist_ok=True)
+    (target / PLAN_FILE).write_text(text, encoding="utf-8")
     return name
 
 
 def delete_plan(name: str, folder: Path | None = None) -> None:
-    ((folder or PLANS_DIR) / f"{_safe(name)}.txt").unlink(missing_ok=True)
-    reference_path(name, folder).unlink(missing_ok=True)
+    target = plan_dir(name, folder)
+    for file in (PLAN_FILE, VIEW_FILE, LAYOUT_FILE):
+        (target / file).unlink(missing_ok=True)
+
+
+def copy_plan(source: str, target: str, folder: Path | None = None) -> None:
+    """Copy one container's plan, view and pins into another (replacing what's there)."""
+    import shutil
+    src, dst = plan_dir(source, folder), plan_dir(target, folder)
+    dst.mkdir(parents=True, exist_ok=True)
+    for file in (PLAN_FILE, VIEW_FILE, LAYOUT_FILE):
+        if (src / file).exists():
+            shutil.copy2(src / file, dst / file)
+        else:
+            (dst / file).unlink(missing_ok=True)
 
 
 def reference_path(name: str, folder: Path | None = None) -> Path:
     """The plan's view after the walk (see align.py)."""
-    return (folder or PLANS_DIR) / f"{_safe(name)}.png"
+    return plan_dir(name, folder) / VIEW_FILE

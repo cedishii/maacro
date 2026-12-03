@@ -30,6 +30,18 @@
 - **Picks up where you are:** at the walk's end it doesn't walk; mid-match at the plan's spot it
   counts the units already down (by the names in the plan's `units` line), switches their Auto on
   and places only the missing ones. Ready is pressed until the vote counts.
+- **Anime Crossover: one container per mode / map / act** (plans/story/<map>/<act>/, plans/caverns/
+  <cavern>/ ...): each act has its own plan, walk, pins and screenshot; the Main page's plan follows
+  Mode / Map / Stage. Copy from… starts an act from another; the old single plan moved to Story ›
+  Hidden Village › Stage 1.
+- **Placement: Auto by default, and "others' Auto waits until key 7 (Bulma) is maxed".** New pins
+  start on Auto (top; Batman and Bulma bottom); Save warns about units without Auto.
+- **Fixed: Auto switched twice (back off).** A switch is clicked only when a close read says Off,
+  once per try (live: Bulma's Auto flipped on and off for three minutes and the match was lost).
+  Also: Bulma's panel with a locked path (one switch left) is read right, renamed units
+  ("Dark Knight" → "Dark Invader") are recognised on their own spots, failed Autos are retried.
+- **Lighter and safer:** Anime Adventures stops capturing while Crossover is open; closing always
+  ends MAACRO (a copy that hung while closing kept it from opening).
 - **Tray icon** while MAACRO is open (Show / Stop / Quit), and MAACRO always ends when closed (a
   leftover copy kept it from opening again).
 

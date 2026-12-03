@@ -182,7 +182,7 @@ class AnimeAdventuresView(QWidget):
         return self.recorder_page
 
     def _start_watching(self) -> None:
-        if not self._closing:
+        if not self._closing and getattr(self.main_page, "game_active", True):
             self._set_load()
             self.capture.start()
             self.detector.start()
@@ -216,16 +216,23 @@ class AnimeAdventuresView(QWidget):
         return self._light
 
     def _restart_dead_threads(self) -> None:
-        if self._closing:
-            return
+        if self._closing or not getattr(self.main_page, "game_active", True):
+            return                                   # paused while another game is open
         for name, thread in (("Window capture", self.capture), ("Screen reading", self.detector)):
             if not thread.isRunning():
                 self.main_page.log_panel.log(f"{name} stopped unexpectedly — restarting it.", "Warn")
                 thread.start()
 
     def set_active(self, on: bool) -> None:
-        """The window shows this game (or another one): only then may its macro start."""
+        """The window shows this game (or another one): only then may its macro start, and only
+        then does it capture and read the screen (it cost CPU while Crossover was played)."""
+        was = getattr(self.main_page, "game_active", True)
         self.main_page.game_active = on
+        if on and not was:
+            QTimer.singleShot(0, self._start_watching)
+        elif not on and was and not self.busy():
+            for thread in (self.detector, self.capture):
+                thread.requestInterruption()
 
     def busy(self) -> bool:
         """A macro is running (the window won't switch games then)."""

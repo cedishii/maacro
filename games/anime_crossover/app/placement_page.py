@@ -200,10 +200,21 @@ class PlacementPage(QWidget):
         scroll.setWidgetResizable(True)
         scroll.setWidget(self.rows_holder)
         side_layout.addWidget(scroll, 1)
+        gate_row = QHBoxLayout()
+        gate_row.addWidget(QLabel("Other units' Auto waits until", objectName="Muted"))
+        self.max_box = QComboBox()
+        self.max_box.addItem("— (no wait)", "")
+        for key in KEYS:
+            self.max_box.addItem(f"key {key}", key)
+        self.max_box.currentIndexChanged.connect(self._set_max_first)
+        gate_row.addWidget(self.max_box)
+        gate_row.addWidget(QLabel("is maxed", objectName="Muted"))
+        gate_row.addStretch()
+        side_layout.addLayout(gate_row)
         self.problems = QLabel("", wordWrap=True)
         self.problems.setStyleSheet(f"color: {theme.WARN};")
         side_layout.addWidget(self.problems)
-        side.setMinimumWidth(380)
+        side.setMinimumWidth(470)
         body.addWidget(side, 2)
         root.addLayout(body, 1)
         self.reload()
@@ -218,6 +229,9 @@ class PlacementPage(QWidget):
         self.plan_label.setText(f"plan '{name}'")
         self.layout = Layout.load(layout_path(name, self._plans_dir))
         self.canvas.set_image(plans.reference_path(name, self._plans_dir))
+        self.max_box.blockSignals(True)
+        self.max_box.setCurrentIndex(max(0, self.max_box.findData(self.layout.max_first)))
+        self.max_box.blockSignals(False)
         self.refresh()
 
     def take_screenshot(self) -> None:
@@ -234,6 +248,20 @@ class PlacementPage(QWidget):
 
     def save(self) -> None:
         name = self.plan_name()
+        missing = self.layout.without_auto()
+        if missing:
+            labels = ", ".join(u.label(self.layout.items) for u in missing)
+            box = QMessageBox(QMessageBox.Icon.Warning, "Save to plan",
+                              f"These units have no Auto, so they won't upgrade:\n{labels}", parent=self)
+            give = box.addButton("Switch Auto on for them", QMessageBox.ButtonRole.AcceptRole)
+            box.addButton("Save without", QMessageBox.ButtonRole.DestructiveRole)
+            cancel = box.addButton(QMessageBox.StandardButton.Cancel)
+            box.exec()
+            if box.clickedButton() is cancel:
+                return
+            if box.clickedButton() is give:
+                self.layout.give_auto()
+                self.refresh()
         text = plans.load_plan(name, self._plans_dir)
         new_text = self.layout.plan_text(plan_header(text))
         try:
@@ -306,9 +334,13 @@ class PlacementPage(QWidget):
             line.addWidget(remove)
         return row
 
+    def _set_max_first(self, _index: int = 0) -> None:
+        self.layout.max_first = self.max_box.currentData()
+
     def _set(self, item: Item, name: str, value) -> None:
         setattr(item, name, value)
         if name == "auto":
+            self.layout.key_auto[item.key] = value     # new pins of this key start the same way
             self.refresh()                       # enables / disables "from"
         else:
             self.problems.setText("\n".join(self.layout.problems()))
