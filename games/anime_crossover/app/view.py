@@ -50,11 +50,12 @@ def choice_box(values, current: str) -> QComboBox:
 
 class AnimeCrossoverView(QWidget):
     def __init__(self, parent: QWidget | None = None, settings_path: Path | None = None,
-                 log_dir: Path | None = None, plans_dir: Path | None = None):
+                 log_dir: Path | None = None, plans_dir: Path | None = None, runs_dir: Path | None = None):
         super().__init__(parent)
         self._settings_path = settings_path
         self._log_dir = log_dir or LOG_DIR
         self._plans_dir = plans_dir
+        self._runs_dir = runs_dir
         self.settings = CrossoverSettings.load(settings_path)
         self.picker = None
         self.recorder = None
@@ -86,8 +87,11 @@ class AnimeCrossoverView(QWidget):
         self.placement = PlacementPage(self.plan_name, plans_dir,
                                        capture=self._capture_roblox, log=self.log)
         self.placement.saved.connect(self._placement_saved)
+        from .stats_page import StatsPage
+        self.stats = StatsPage(lambda: (self.wins, self.losses), runs_dir)
         self.pages = QStackedWidget()
         self.pages.addWidget(page)
+        self.pages.addWidget(self.stats)
         self.pages.addWidget(self.placement)
         root.addWidget(self.pages, 1)
         self._show_mode()
@@ -138,7 +142,7 @@ class AnimeCrossoverView(QWidget):
         side.addWidget(brand)
         group = QButtonGroup(self)
         self.nav = {}
-        for index, (icon, text) in enumerate((("▦", "Main"), ("◎", "Placement"))):
+        for index, (icon, text) in enumerate((("▦", "Main"), ("▤", "Stats"), ("◎", "Placement"))):
             button = QToolButton(objectName="NavButton")
             button.setText(f"{icon}\n{text}")
             button.setCheckable(True)
@@ -152,10 +156,10 @@ class AnimeCrossoverView(QWidget):
         return sidebar
 
     def show_page(self, index: int) -> None:
-        if index == 1:
-            self.placement.reload()              # the plan picked on Main
+        if index == 2:
+            self.placement.reload()              # this act's screenshot and pins
         self.pages.setCurrentIndex(index)
-        self.nav["Main" if index == 0 else "Placement"].setChecked(True)
+        self.nav[("Main", "Stats", "Placement")[index]].setChecked(True)
 
     def _mode_panel(self) -> QFrame:
         frame, layout = panel("Mode")
@@ -283,7 +287,7 @@ class AnimeCrossoverView(QWidget):
                 except ValueError as error:
                     self.log(f"Not saved — {error}", "Warn")
         self._plan_picked(name)
-        if self.pages.currentIndex() == 1:
+        if self.pages.currentIndex() == 2:
             self.placement.reload()
 
     @staticmethod
@@ -451,6 +455,7 @@ class AnimeCrossoverView(QWidget):
         from .runner import MatchRunner
         self.picker = MatchRunner(CrossoverSettings(**vars(self.settings)), self.plan_text.toPlainText(), self,
                                   reference=plans.reference_path(self.plan_name(), self._plans_dir))
+        self.picker.runs_dir = self._runs_dir
         self.picker.finished_run.connect(self._count)
         self.picker.log.connect(self.log)
         self.picker.status.connect(lambda text: self.status_label.setText(text or "Not running"))
@@ -478,6 +483,8 @@ class AnimeCrossoverView(QWidget):
         else:
             self.losses += 1
         self.score_label.setText(f"This session: {self.wins} won · {self.losses} lost")
+        if self.pages.currentIndex() == 1:
+            self.stats.refresh()
 
     def _set_running(self, running: bool) -> None:
         self.start_button.setEnabled(not running and BY_KEY[self.settings.mode].ready)

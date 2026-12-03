@@ -38,7 +38,7 @@ PLANS_DIR = Path(__file__).resolve().parents[1] / "plans"
 DEFAULT_RADIUS = (0.025, 0.04)
 SLOTS = tuple("1234567890")
 
-DEFAULT_PLAN_NAME = "story/Hidden Village/Stage 1"
+DEFAULT_PLAN_NAME = "story/Hidden Village/Stage 3"   # the act the walk and spots were made for
 # From the player's screenshots (2026-12-02), camera zoomed out before starting:
 # spawn → left, then forward to the crossroads in front of the gate.
 DEFAULT_PLAN = """\
@@ -261,7 +261,7 @@ def plan_names(folder: Path | None = None) -> list[str]:
 
 def ensure_default(folder: Path | None = None) -> None:
     """Move the old flat files (one plan for everything) into their container, and write the
-    Hidden Village Stage 1 plan the first time."""
+    Hidden Village Stage 3 plan the first time."""
     folder = folder or PLANS_DIR
     try:
         folder.mkdir(parents=True, exist_ok=True)

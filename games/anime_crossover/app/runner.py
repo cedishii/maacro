@@ -9,6 +9,7 @@ After Replay the plan runs again from the spawn.
 """
 from __future__ import annotations
 
+import dataclasses
 import time
 
 from PySide6.QtCore import Signal
@@ -23,6 +24,9 @@ from .shared import inp
 
 PLACE_TRIES = 6              # spots clicked before putting the unit away and trying again
 PLACE_GIVE_UP = 8 * 60       # s on one unit before skipping it
+WIDEN = (1.0, 2.0, 3.0, 4.0)  # the pin's oval, times this, on each round after the first one failed
+REWARDS_WAIT = 6.0           # s at most for the end screen's reward cards to finish popping in
+SPREAD = 0.003              # window fraction between two clicks of one round (times the widening)
 RETRY_WAIT = 3.0             # s before trying a unit again
 HOLDING = 0.015              # screen change after the key: holding a unit (4-50 % seen, 0.2 % idle)
 PARK = (0.75, 0.13)          # where the mouse rests while comparing pictures (trees, no buttons)
@@ -160,6 +164,7 @@ class MatchRunner(StagePicker):
         self._sleep(0.3)
 
     def unit_there(self, slot: str, x: float, y: float, quiet: bool = False) -> bool:
+        x, y = getattr(self, "landed", {}).get((slot, round(x, 4), round(y, 4)), (x, y))
         self._own = (slot, round(x, 4), round(y, 4)) in getattr(self, "own_spots", set())
         return self._unit_there(slot, x, y, quiet)
 
@@ -259,16 +264,19 @@ class MatchRunner(StagePicker):
         self.names = {}
         self.pending_auto = []
         self.own_spots = set()                     # (key, x, y) MAACRO itself placed this match
+        self.landed = {}                           # (key, pin x, y) → where it went down, off its pin
         self.aliases = {}                          # key → other names its units showed (upgrades)
         self.ready_wanted = False
         self.view = None
         self.resuming = resume
+        self.walked = False
         self.fixed_names = {}
         for step in self.plan:
             if step.kind == "units":
                 self.fixed_names.update(dict(step.slots))
         self.names = dict(self.fixed_names)
         started = time.monotonic()
+        self.match_started = None if resume else self._clock()     # its time goes into the run history
         if resume or not any(step.kind == "walk" for step in self.plan):
             self.align_view()
         self.log.emit(f"{'Picking up' if resume else 'Match start —'} the plan ({len(self.plan)} steps).", "Info")
@@ -343,6 +351,7 @@ class MatchRunner(StagePicker):
             if step.sprint:
                 inp.key_up("shift")
         self._sleep(0.4)
+        self.walked = True                           # from the spawn: none of our units are down yet
         self.align_view(walked=True)
 
     def do_ready(self, step: Step | None = None) -> None:
@@ -467,7 +476,10 @@ class MatchRunner(StagePicker):
             return
         start = 0
         taken = self.placed.setdefault(step.slot, [])
-        if (step.x, step.y) not in taken and self.unit_there(step.slot, step.x, step.y, quiet=True):
+        # Units already standing there (MAACRO restarted mid-plan) are counted - not needed right after
+        # walking in from the spawn, and checking costs ~4 s a unit (live 2026-12-03: 8.5 s a placement).
+        if (not getattr(self, "walked", False) and (step.x, step.y) not in taken
+                and self.unit_there(step.slot, step.x, step.y, quiet=True)):
             # Already standing there (e.g. MAACRO was restarted mid-plan): count it, don't place another.
             taken.append((step.x, step.y))
             self.log.emit(f"Key {step.slot} is already at its spot — counted, not placed again.", "Info")
@@ -559,6 +571,8 @@ class MatchRunner(StagePicker):
         everyone = [p for spots in self.placed.values() for p in spots]
         deadline = self._clock() + PLACE_GIVE_UP
         told = False
+        tries = 0                             # rounds of spots clicked: each one looks a bit further out
+        tried: set = set()
         self.deselect()                       # an open unit panel could sit under a spot (its buttons!)
         while self._clock() < deadline:
             if self.ended():
@@ -576,7 +590,13 @@ class MatchRunner(StagePicker):
                     told = True
                 self._sleep(RETRY_WAIT)
                 continue
-            for x, y in spot_candidates(step, everyone)[:PLACE_TRIES]:
+            spots = self.spots_round(step, everyone, tries, tried)
+            if tries and tries <= len(WIDEN) and spots:
+                self.log.emit(f"{label}: trying spots around its pin (up to {WIDEN[tries - 1]:g}x its "
+                              "oval).", "Info")
+            tries += 1
+            for x, y in spots:
+                tried.add((round(x, 4), round(y, 4)))
                 self._check()
                 self.act("click", self.hwnd, *self.spot(x, y))
                 self._sleep(0.35)
@@ -592,12 +612,15 @@ class MatchRunner(StagePicker):
                     taken.append((x, y))
                     self.last_queued = was_queued
                     self.own_spots.add((step.slot, round(x, 4), round(y, 4)))
+                    if tries > 1:                  # off its pin: later steps naming the pin find it here
+                        self.landed[(step.slot, round(step.x, 4), round(step.y, 4))] = (x, y)
                     if was_queued:
                         self.log.emit(f"Queued {label} at {x:.3f} {y:.3f} (not enough coins yet — the game "
                                       "places it when there's money).", "Info")
                     else:
                         self.log.emit(f"Placed {label} at {x:.3f} {y:.3f}.", "Info")
                         self.learn_name(step.slot)
+                        self.check_placed_unit(step.slot, lines)
                     return True
             self.act("press", self.hwnd, step.slot)                    # put it away
             self._sleep(0.4)
@@ -612,6 +635,43 @@ class MatchRunner(StagePicker):
                 told = True
             self._sleep(RETRY_WAIT)
         return False
+
+    def check_placed_unit(self, slot: str, lines) -> None:
+        """The panel that opened after placing names another unit than this key's: say so
+        (live 2026-12-03: a Knight King, hotbar key 2 - not in the plan - stood on key 4's spot)."""
+        from difflib import SequenceMatcher
+        want = self.names.get(slot)
+        if not want:
+            return
+        w, h = self.size()
+        name = ms.panel_name(lines, w, h)
+        if not name:
+            return
+        known = [want, *self.aliases.get(slot, ())] if isinstance(getattr(self, "aliases", None), dict) else [want]
+        if max(SequenceMatcher(None, ms.norm(name), ms.norm(k)).ratio() for k in known) < 0.5:
+            self.log.emit(f"Key {slot} put down '{name}', not {want} — is the hotbar still in the plan's order "
+                          f"(units line)?", "Warn")
+
+    @staticmethod
+    def spots_round(step: Step, everyone, tries: int, tried: set) -> list[tuple[float, float]]:
+        """The spots for one round of clicks. The first round is the pin itself; when none
+        took the unit, later rounds spread over a wider oval around it (live 2026-12-03: four
+        losses in a row with key 4 refused on its pin for 2.5 minutes, while the old tries
+        all sat within 3 pixels of each other)."""
+        if tries == 0:
+            return spot_candidates(step, everyone)[:PLACE_TRIES]
+        scale = WIDEN[min(tries, len(WIDEN)) - 1]
+        wide = dataclasses.replace(step, rx=max(step.rx, 0.008) * scale, ry=max(step.ry, 0.012) * scale)
+        out: list[tuple[float, float]] = []
+        for x, y in spot_candidates(wide, everyone):
+            if (round(x, 4), round(y, 4)) in tried:
+                continue
+            # spread the round out: not two clicks on (almost) the same pixel
+            if all(abs(x - ox) >= SPREAD * scale or abs(y - oy) >= SPREAD * scale * 1.5 for ox, oy in out):
+                out.append((x, y))
+            if len(out) == PLACE_TRIES:
+                break
+        return out
 
     def learn_name(self, slot: str) -> None:
         """After a placement the unit's panel shows it: remember its name."""
@@ -805,6 +865,63 @@ class MatchRunner(StagePicker):
         return auto, None
 
     # --- the end ------------------------------------------------------------------
+    def record_run(self, won: bool) -> str:
+        """The match into runs/runs.csv (with its drops and a picture of the end screen).
+        Returns the drops as text."""
+        from datetime import datetime
+        from . import history, rewards
+        from .plan import container, container_label
+        folder = getattr(self, "runs_dir", None) or history.RUNS_DIR
+        try:
+            frame, frames = self.settled_rewards(won)
+            drops = rewards.as_text(rewards.read_rewards(frames or [frame], self._reader_for_rewards()))
+            frame = frames[-1] if frames else frame
+            shot = f"{datetime.now():%Y%m%d_%H%M%S}_{'win' if won else 'loss'}.jpg"
+            folder.mkdir(parents=True, exist_ok=True)
+            import cv2
+            cv2.imwrite(str(folder / shot), frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
+        except Exception as error:                     # never lose the result over the picture
+            drops, shot = "", ""
+            self.log.emit(f"Drops not read: {error!r}", "Warn")
+        started = getattr(self, "match_started", None)
+        seconds = int(self._clock() - started) if started is not None else None
+        s = self.settings
+        difficulty = s.difficulty if s.mode == "story" else s.cavern_difficulty if s.mode == "caverns" else ""
+        history.record(won, container_label(container(s)), difficulty, seconds, drops, shot, folder)
+        self.match_started = None
+        return drops
+
+    def settled_rewards(self, won: bool):
+        """The end screen once its reward cards have all popped in (live 2026-12-03: read
+        straight away, one win had no cards yet and another was caught mid-animation).
+        Returns (the last frame, the frames showing the same cards twice in a row or more)."""
+        from . import rewards
+        frame = self._frame()
+        if not won:                                   # a loss shows no rewards: nothing to wait for
+            return frame, []
+        frames, last = [], None
+        deadline = self._clock() + REWARDS_WAIT
+        while True:
+            names = [n for n, _ in rewards.read_rewards(frame, self._reader_for_rewards())]
+            if names and names == last:
+                frames.append(frame)
+                if len(frames) >= 3:
+                    break
+            else:
+                frames = [frame] if names else []
+            last = names
+            if self._clock() >= deadline:
+                break
+            self._sleep(0.6)
+            frame = self._frame()
+        return frame, frames if len(frames) >= 2 else ([frame] if last else [])
+
+    def _reader_for_rewards(self):
+        if self._reader is None:
+            from .shared import OcrReader
+            self._reader = OcrReader()
+        return self._reader
+
     def finish(self, lines) -> None:
         result = ms.won(lines)
         if result is None:
@@ -816,8 +933,9 @@ class MatchRunner(StagePicker):
                 self.losses += 1
             self.finished_run.emit(result)
         word = {True: "Won", False: "Lost", None: "Match over"}[result]
-        self.log.emit(f"{word}. ({self.wins} won, {self.losses} lost this session)",
-                      "Success" if result else "Info")
+        drops = self.record_run(result) if result is not None else ""
+        self.log.emit(f"{word}. ({self.wins} won, {self.losses} lost this session)"
+                      + (f" Drops: {drops}." if drops else ""), "Success" if result else "Info")
         choice = self.settings.end_action
         buttons = ms.end_buttons(lines)
         button = buttons.get(choice)
