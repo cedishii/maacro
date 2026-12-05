@@ -146,7 +146,10 @@ class PlacementPage(QWidget):
         root.setSpacing(12)
         top = QHBoxLayout()
         top.addWidget(QLabel("Placement", objectName="PageTitle"))
-        self.plan_label = QLabel("", objectName="Muted")
+        # Pins and the screenshot save to the act picked on Main - shown big, so it's never a surprise
+        # (live 2026-12-03: an act 3 setup was saved while Main still said Stage 1).
+        self.plan_label = QLabel("", objectName="PanelTitle")
+        self.plan_label.setToolTip("Pins and the screenshot are saved for this act. Change the act on the Main page.")
         top.addWidget(self.plan_label)
         top.addStretch()
         self.shot_button = QPushButton("Take screenshot")
@@ -226,7 +229,7 @@ class PlacementPage(QWidget):
     def reload(self) -> None:
         """Show the picked plan's screenshot and pins."""
         name = self.plan_name()
-        self.plan_label.setText(f"plan '{name}'")
+        self.plan_label.setText(f"for  {plans.container_label(name)}   (change on Main)")
         self.layout = Layout.load(layout_path(name, self._plans_dir))
         self.canvas.set_image(plans.reference_path(name, self._plans_dir))
         self.max_box.blockSignals(True)
@@ -270,7 +273,7 @@ class PlacementPage(QWidget):
             QMessageBox.warning(self, "Save to plan", f"The plan doesn't work yet: {error}")
             return
         self.layout.save(layout_path(name, self._plans_dir))
-        self._log(f"Placements saved to plan '{name}' ({len(self.layout.units())} units).", "Success")
+        self._log(f"Placements saved for {plans.container_label(name)} ({len(self.layout.units())} units).", "Success")
         self.saved.emit(name)
 
     # --- editing --------------------------------------------------------------------------

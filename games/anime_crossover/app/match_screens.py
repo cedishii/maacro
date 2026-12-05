@@ -44,11 +44,14 @@ def placing(frame: np.ndarray) -> bool:
 
 def wave(lines: list[OcrLine]) -> tuple[int, int] | None:
     """(wave, last wave) from "Wave 13 / 25" ("O" read for 0, "I" for 1 too)."""
-    digits = str.maketrans("OoIl|", "00111")
+    digits = str.maketrans("OoIiLl|", "0011111")
     for line in lines:
-        m = re.search(r"wave\s*([0-9OoIl|]+)\s*/\s*([0-9OoIl|]+)", line.text, re.IGNORECASE)
+        m = re.search(r"wave\s*([0-9OoIiLl|]+)\s*/\s*([0-9OoIiLl|]+)", line.text, re.IGNORECASE)
         if m:
-            return int(m.group(1).translate(digits)), int(m.group(2).translate(digits))
+            now, last = m.group(1).translate(digits), m.group(2).translate(digits)
+            # A misread must never stop the run (live 2026-12-04: "1L1"); a wave past the last is a misread too.
+            if now.isdigit() and last.isdigit() and int(now) <= int(last):
+                return int(now), int(last)
     return None
 
 
